@@ -8,6 +8,7 @@ import {
   PlanType,
   PharmaciePending,
   Pub,
+  PubPosition,
   PharmacyDailyStat,
   Signalement,
   Client,
@@ -4290,13 +4291,233 @@ export function getItineraryClicks(pharmaId: string): {
   };
 }
 
+export function getTodayDateStr(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function normalizePubRow(row: any): Pub {
+  const imageUrl = String(row?.image_url || row?.image || '').trim();
+  const entreprise = String(row?.entreprise || row?.sponsor || '').trim();
+  const pos: PubPosition =
+    row?.position === 'accueil' || row?.position === 'pharmacie'
+      ? row.position
+      : 'espace_pub';
+  return {
+    id: String(row?.id || ''),
+    titre: String(row?.titre || ''),
+    entreprise,
+    image_url: imageUrl,
+    image: imageUrl,
+    lien: String(row?.lien || '').trim(),
+    date_debut: String(row?.date_debut || '').slice(0, 10),
+    date_fin: String(row?.date_fin || '').slice(0, 10),
+    actif: row?.actif !== false,
+    position: pos,
+    note_tarif: String(row?.note_tarif || ''),
+    created_at: row?.created_at ? String(row.created_at) : undefined,
+    sponsor: entreprise,
+    prix: row?.prix ? String(row.prix) : undefined,
+    description: row?.description ? String(row.description) : undefined,
+  };
+}
+
+export function isPubCurrentlyActive(
+  pub: Pub,
+  refDateStr: string = getTodayDateStr()
+): boolean {
+  if (!pub || pub.actif !== true) return false;
+  const start = (pub.date_debut || '').slice(0, 10);
+  const end = (pub.date_fin || '').slice(0, 10);
+  if (!start || !end) return false;
+  return refDateStr >= start && refDateStr <= end;
+}
+
+export function getPubStatus(
+  pub: Pub,
+  refDateStr: string = getTodayDateStr()
+): 'active' | 'expired' | 'inactive' | 'scheduled' {
+  if (!pub || pub.actif === false) return 'inactive';
+  const start = (pub.date_debut || '').slice(0, 10);
+  const end = (pub.date_fin || '').slice(0, 10);
+  if (end && refDateStr > end) return 'expired';
+  if (start && refDateStr < start) return 'scheduled';
+  return 'active';
+}
+
 export function loadPubs(): Pub[] {
   return memoryPubs;
+}
+
+export function loadActivePubs(position?: PubPosition): Pub[] {
+  const today = getTodayDateStr();
+  return memoryPubs.filter((p) => {
+    if (!isPubCurrentlyActive(p, today)) return false;
+    if (position && p.position !== position) return false;
+    return true;
+  });
 }
 
 export function savePubs(list: Pub[]) {
   memoryPubs = list;
   notifyChange();
+}
+
+export async function fetchPublicites(): Promise<Pub[]> {
+  try {
+    const sb = getSupabaseClient();
+    if (!sb) return memoryPubs;
+    const { data, error } = await sb
+      .from('publicites')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      if (!isNetworkFetchError(error)) {
+        console.warn('[EFA PUB] SELECT publicites:', error.message);
+      }
+      return memoryPubs;
+    }
+
+    const normalized = Array.isArray(data) ? data.map(normalizePubRow) : [];
+    memoryPubs = normalized;
+    notifyChange();
+    return normalized;
+  } catch (err) {
+    if (!isNetworkFetchError(err)) {
+      console.warn('[EFA PUB] fetchPublicites exception:', err);
+    }
+    return memoryPubs;
+  }
+}
+
+export async function createPublicite(payload: {
+  titre: string;
+  entreprise: string;
+  image_url: string;
+  lien: string;
+  date_debut: string;
+  date_fin: string;
+  actif: boolean;
+  position: PubPosition;
+  note_tarif?: string;
+}): Promise<{ ok: boolean; pub?: Pub; error?: string }> {
+  try {
+    const sb = getSupabaseClient();
+    if (!sb) {
+      return { ok: false, error: 'Client Supabase indisponible.' };
+    }
+    const insertRow = {
+      titre: payload.titre.trim(),
+      entreprise: payload.entreprise.trim(),
+      image_url: payload.image_url.trim(),
+      lien: payload.lien.trim(),
+      date_debut: payload.date_debut.slice(0, 10),
+      date_fin: payload.date_fin.slice(0, 10),
+      actif: Boolean(payload.actif),
+      position: payload.position || 'espace_pub',
+      note_tarif: (payload.note_tarif || '').trim(),
+    };
+    const { data, error } = await sb
+      .from('publicites')
+      .insert([insertRow])
+      .select('*')
+      .single();
+
+    if (error) {
+      console.error('[EFA PUB] INSERT publicites error:', error);
+      return { ok: false, error: error.message };
+    }
+
+    const created = normalizePubRow(data);
+    memoryPubs = [created, ...memoryPubs.filter((p) => p.id !== created.id)];
+    notifyChange();
+    return { ok: true, pub: created };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Erreur insertion publicité' };
+  }
+}
+
+export async function updatePublicite(
+  id: string,
+  patch: Partial<{
+    titre: string;
+    entreprise: string;
+    image_url: string;
+    lien: string;
+    date_debut: string;
+    date_fin: string;
+    actif: boolean;
+    position: PubPosition;
+    note_tarif: string;
+  }>
+): Promise<{ ok: boolean; pub?: Pub; error?: string }> {
+  try {
+    const sb = getSupabaseClient();
+    if (!sb) {
+      return { ok: false, error: 'Client Supabase indisponible.' };
+    }
+    const cleanPatch: Record<string, any> = {};
+    if (patch.titre !== undefined) cleanPatch.titre = patch.titre.trim();
+    if (patch.entreprise !== undefined)
+      cleanPatch.entreprise = patch.entreprise.trim();
+    if (patch.image_url !== undefined)
+      cleanPatch.image_url = patch.image_url.trim();
+    if (patch.lien !== undefined) cleanPatch.lien = patch.lien.trim();
+    if (patch.date_debut !== undefined)
+      cleanPatch.date_debut = patch.date_debut.slice(0, 10);
+    if (patch.date_fin !== undefined)
+      cleanPatch.date_fin = patch.date_fin.slice(0, 10);
+    if (patch.actif !== undefined) cleanPatch.actif = Boolean(patch.actif);
+    if (patch.position !== undefined) cleanPatch.position = patch.position;
+    if (patch.note_tarif !== undefined)
+      cleanPatch.note_tarif = patch.note_tarif.trim();
+
+    const { data, error } = await sb
+      .from('publicites')
+      .update(cleanPatch)
+      .eq('id', id)
+      .select('*')
+      .single();
+
+    if (error) {
+      console.error('[EFA PUB] UPDATE publicites error:', error);
+      return { ok: false, error: error.message };
+    }
+
+    const updated = normalizePubRow(data);
+    memoryPubs = memoryPubs.map((p) => (p.id === id ? updated : p));
+    notifyChange();
+    return { ok: true, pub: updated };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Erreur mise à jour publicité' };
+  }
+}
+
+export async function deletePublicite(
+  id: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const sb = getSupabaseClient();
+    if (!sb) {
+      return { ok: false, error: 'Client Supabase indisponible.' };
+    }
+    const { error } = await sb.from('publicites').delete().eq('id', id);
+
+    if (error) {
+      console.error('[EFA PUB] DELETE publicites error:', error);
+      return { ok: false, error: error.message };
+    }
+
+    memoryPubs = memoryPubs.filter((p) => p.id !== id);
+    notifyChange();
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Erreur suppression publicité' };
+  }
 }
 
 export function loadAllDailyStats(): PharmacyDailyStat[] {
@@ -4658,6 +4879,13 @@ export function initSupabaseRealtime(): void {
           fetchApprovedPharmacies().catch(() => {});
           notifyChange();
         }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'publicites' },
+        () => {
+          fetchPublicites().catch(() => {});
+        }
       );
 
     channel.subscribe((status, err) => {
@@ -4721,6 +4949,7 @@ export async function bootstrapStoreFromSupabase(
     fetchClients(),
     fetchClientsCount(),
     fetchConversations(),
+    fetchPublicites(),
   ]);
 
   let timeoutId: ReturnType<typeof setTimeout> | undefined;

@@ -1,5 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { Pharmacie, Signalement, Message, DemandeAbonnement, PharmaciePending } from '../types';
+import {
+  Pharmacie,
+  Signalement,
+  Message,
+  DemandeAbonnement,
+  PharmaciePending,
+  Pub,
+  PubPosition,
+} from '../types';
 import {
   loadPharmacies,
   savePharmacies,
@@ -29,6 +37,14 @@ import {
   addMessage,
   markConversationAsRead,
   SUPER_ADMIN_UUID,
+  loadPubs,
+  fetchPublicites,
+  createPublicite,
+  updatePublicite,
+  deletePublicite,
+  getPubStatus,
+  getTodayDateStr,
+  uploadMediaToSupabase,
 } from '../services/store';
 import { checkRateLimit } from '../utils/security';
 import { Logo } from '../components/Logo';
@@ -67,6 +83,12 @@ import {
   Trash2,
   Send,
   BarChart3,
+  Megaphone,
+  Plus,
+  Edit3,
+  ExternalLink,
+  Upload,
+  Image as ImageIcon,
 } from 'lucide-react';
 
 const SUPER_ADMIN_TOKEN_KEY = 'super_admin_token';
@@ -149,8 +171,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const [showGatePassword, setShowGatePassword] = useState(false);
   const [gateError, setGateError] = useState<string | null>(null);
 
-  // Navigation Onglets Super Admin ('souscriptions' | 'abonnements' | 'pharmacies' | 'messages' | 'signalements')
-  const [activeTab, setActiveTab] = useState<'souscriptions' | 'abonnements' | 'pharmacies' | 'messages' | 'signalements'>('pharmacies');
+  // Navigation Onglets Super Admin ('souscriptions' | 'abonnements' | 'pharmacies' | 'messages' | 'signalements' | 'publicites')
+  const [activeTab, setActiveTab] = useState<'souscriptions' | 'abonnements' | 'pharmacies' | 'messages' | 'signalements' | 'publicites'>('pharmacies');
 
   // Messagerie Super Admin <-> Pharmacies
   const [selectedChatPharma, setSelectedChatPharma] = useState<Pharmacie | null>(null);
@@ -182,6 +204,28 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     messages: Message[];
     signalement: Signalement;
   } | null>(null);
+
+  // Publicités Automatique State
+  const [pubs, setPubs] = useState<Pub[]>(() => loadPubs());
+  const [isPubModalOpen, setIsPubModalOpen] = useState(false);
+  const [editingPub, setEditingPub] = useState<Pub | null>(null);
+  const [pubTitre, setPubTitre] = useState('');
+  const [pubEntreprise, setPubEntreprise] = useState('');
+  const [pubImageUrl, setPubImageUrl] = useState('');
+  const [pubLien, setPubLien] = useState('');
+  const [pubDateDebut, setPubDateDebut] = useState(() => getTodayDateStr());
+  const [pubDateFin, setPubDateFin] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 30);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  const [pubPosition, setPubPosition] = useState<PubPosition>('espace_pub');
+  const [pubActif, setPubActif] = useState(true);
+  const [pubNoteTarif, setPubNoteTarif] = useState('');
+  const [pubUploadingImage, setPubUploadingImage] = useState(false);
+  const [pubSaving, setPubSaving] = useState(false);
+  const [pubFormError, setPubFormError] = useState<string | null>(null);
+  const [confirmDeletePubId, setConfirmDeletePubId] = useState<string | null>(null);
 
   const refreshSignalements = async () => {
     try {
@@ -226,10 +270,20 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     }
   };
 
+  const refreshPubs = async () => {
+    try {
+      const list = await fetchPublicites();
+      setPubs(list);
+    } catch {
+      setPubs(loadPubs());
+    }
+  };
+
   // Listen to store updates
   useEffect(() => {
     const unsub = subscribeToStore(() => {
       setPharmacies(loadPharmacies());
+      setPubs(loadPubs());
       refreshSignalements();
       refreshClientsCount();
       refreshDemandes();
@@ -240,6 +294,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       }
     });
     fetchPharmacies().then((data) => setPharmacies(data)).catch(() => {});
+    refreshPubs();
     refreshSignalements();
     refreshClientsCount();
     refreshDemandes();
@@ -318,6 +373,22 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     });
   };
 
+  const syncSupabaseAdminSession = async (email: string, password: string) => {
+    try {
+      const sb = getSupabaseClient();
+      if (!sb) return;
+      const { error } = await sb.auth.signInWithPassword({
+        email,
+        password,
+      });
+      if (error) {
+        await sb.auth.signUp({ email, password }).catch(() => {});
+      }
+    } catch {
+      // Silencieux : ne bloque pas la connexion Gate si Supabase Auth non configuré
+    }
+  };
+
   const handleGateLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setGateError(null);
@@ -344,6 +415,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         const token = data.super_admin_token || data.token || createSuperAdminJWT(cleanE);
         localStorage.setItem(SUPER_ADMIN_TOKEN_KEY, token);
         localStorage.setItem('is_super_admin', 'true');
+        await syncSupabaseAdminSession(cleanE, cleanP);
+        refreshPubs();
         setIsAuthenticated(true);
         showToast('Connexion Super Admin réussie');
         window.location.hash = '/efa-admin';
@@ -356,6 +429,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           const jwtToken = createSuperAdminJWT(cleanE);
           localStorage.setItem(SUPER_ADMIN_TOKEN_KEY, jwtToken);
           localStorage.setItem('is_super_admin', 'true');
+          await syncSupabaseAdminSession(cleanE, cleanP);
+          refreshPubs();
           setIsAuthenticated(true);
           showToast('Connexion Super Admin réussie');
           window.location.hash = '/efa-admin';
@@ -373,6 +448,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       const jwtToken = createSuperAdminJWT(cleanE);
       localStorage.setItem(SUPER_ADMIN_TOKEN_KEY, jwtToken);
       localStorage.setItem('is_super_admin', 'true');
+      await syncSupabaseAdminSession(cleanE, cleanP);
+      refreshPubs();
       setIsAuthenticated(true);
       showToast('Connexion Super Admin réussie');
       window.location.hash = '/efa-admin';
@@ -384,8 +461,169 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const handleLogout = () => {
     localStorage.removeItem(SUPER_ADMIN_TOKEN_KEY);
     localStorage.removeItem('is_super_admin');
+    const sb = getSupabaseClient();
+    if (sb) {
+      sb.auth.signOut().catch(() => {});
+    }
     setIsAuthenticated(false);
     onNavigateToLogin();
+  };
+
+  // Actions Gestion Publicités Automatique
+  const getDefaultEndDate = (days = 30) => {
+    const d = new Date();
+    d.setDate(d.getDate() + days);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  const openAddPubModal = () => {
+    setEditingPub(null);
+    setPubTitre('');
+    setPubEntreprise('');
+    setPubImageUrl('');
+    setPubLien('');
+    setPubDateDebut(getTodayDateStr());
+    setPubDateFin(getDefaultEndDate(30));
+    setPubPosition('espace_pub');
+    setPubActif(true);
+    setPubNoteTarif('');
+    setPubFormError(null);
+    setIsPubModalOpen(true);
+  };
+
+  const openEditPubModal = (pub: Pub) => {
+    setEditingPub(pub);
+    setPubTitre(pub.titre || '');
+    setPubEntreprise(pub.entreprise || '');
+    setPubImageUrl(pub.image_url || pub.image || '');
+    setPubLien(pub.lien || '');
+    setPubDateDebut((pub.date_debut || getTodayDateStr()).slice(0, 10));
+    setPubDateFin((pub.date_fin || getDefaultEndDate(30)).slice(0, 10));
+    setPubPosition(pub.position || 'espace_pub');
+    setPubActif(pub.actif !== false);
+    setPubNoteTarif(pub.note_tarif || '');
+    setPubFormError(null);
+    setIsPubModalOpen(true);
+  };
+
+  const handleExtendPubDays = (days: number) => {
+    const baseStr = pubDateFin || getTodayDateStr();
+    const todayStr = getTodayDateStr();
+    const baseDate =
+      baseStr >= todayStr
+        ? new Date(`${baseStr}T12:00:00`)
+        : new Date(`${todayStr}T12:00:00`);
+    baseDate.setDate(baseDate.getDate() + days);
+    const nextStr = `${baseDate.getFullYear()}-${String(baseDate.getMonth() + 1).padStart(2, '0')}-${String(baseDate.getDate()).padStart(2, '0')}`;
+    setPubDateFin(nextStr);
+  };
+
+  const handlePubImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPubFormError(null);
+    setPubUploadingImage(true);
+    try {
+      const uploadedUrl = await uploadMediaToSupabase(file, 'images');
+      setPubImageUrl(uploadedUrl);
+      showToast('🖼️ Image publicitaire chargée');
+    } catch (err: any) {
+      setPubFormError(err?.message || "Erreur lors de l'envoi de l'image");
+    } finally {
+      setPubUploadingImage(false);
+    }
+  };
+
+  const handleSavePub = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPubFormError(null);
+
+    if (!pubTitre.trim()) {
+      setPubFormError('Le titre de la publicité est requis.');
+      return;
+    }
+    if (!pubDateDebut || !pubDateFin) {
+      setPubFormError('Les dates de début et de fin sont obligatoires.');
+      return;
+    }
+    if (pubDateFin < pubDateDebut) {
+      setPubFormError('La date de fin doit être postérieure ou égale à la date de début.');
+      return;
+    }
+
+    const rawLink = pubLien.trim();
+    if (rawLink && /^javascript:/i.test(rawLink)) {
+      setPubFormError('Lien invalide.');
+      return;
+    }
+    const normalizedLink =
+      rawLink && !/^https?:\/\//i.test(rawLink) ? `https://${rawLink}` : rawLink;
+
+    setPubSaving(true);
+    try {
+      const payload = {
+        titre: pubTitre.trim(),
+        entreprise: pubEntreprise.trim(),
+        image_url: pubImageUrl.trim(),
+        lien: normalizedLink,
+        date_debut: pubDateDebut.slice(0, 10),
+        date_fin: pubDateFin.slice(0, 10),
+        actif: pubActif,
+        position: pubPosition,
+        note_tarif: pubNoteTarif.trim(),
+      };
+
+      const res = editingPub
+        ? await updatePublicite(editingPub.id, payload)
+        : await createPublicite(payload);
+
+      if (!res.ok) {
+        const msg = res.error || 'Erreur Supabase lors de la sauvegarde';
+        setPubFormError(
+          msg.toLowerCase().includes('row-level security')
+            ? `${msg}. Reconnectez-vous au Super Admin ou vérifiez que efatech2@gmail.com existe dans Supabase Authentication > Users.`
+            : msg
+        );
+        return;
+      }
+
+      await refreshPubs();
+      setIsPubModalOpen(false);
+      setEditingPub(null);
+      showToast(
+        editingPub
+          ? `✅ Publicité "${payload.titre}" mise à jour (fin : ${payload.date_fin})`
+          : `✅ Publicité "${payload.titre}" ajoutée et planifiée`
+      );
+    } finally {
+      setPubSaving(false);
+    }
+  };
+
+  const handleTogglePubActif = async (pub: Pub) => {
+    const nextState = !pub.actif;
+    const res = await updatePublicite(pub.id, { actif: nextState });
+    if (!res.ok) {
+      showToast(`⚠️ Erreur : ${res.error || 'Impossible de modifier le statut'}`);
+      return;
+    }
+    await refreshPubs();
+    showToast(
+      nextState
+        ? `✅ Publicité "${pub.titre}" activée`
+        : `⏸️ Publicité "${pub.titre}" désactivée`
+    );
+  };
+
+  const handleDeletePub = async (pub: Pub) => {
+    const res = await deletePublicite(pub.id);
+    setConfirmDeletePubId(null);
+    if (!res.ok) {
+      showToast(`⚠️ Erreur suppression : ${res.error || 'Échec'}`);
+      return;
+    }
+    await refreshPubs();
+    showToast(`🗑️ Publicité "${pub.titre}" supprimée`);
   };
 
   // Action : Valider Paiement & Activer pharmacie + Générer code 4 chiffres
@@ -899,6 +1137,19 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 {pendingSignalementsCount}
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('publicites')}
+            className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-black transition-all flex items-center gap-2 cursor-pointer ${
+              activeTab === 'publicites'
+                ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20'
+                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+            }`}
+          >
+            <Megaphone className="w-4 h-4" />
+            <span>Publicités ({pubs.length})</span>
           </button>
         </div>
 
@@ -1906,6 +2157,221 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             </div>
           </div>
         )}
+
+        {/* CONTENU ONGLET 5 : GESTION PUBLICITÉS AUTOMATIQUE */}
+        {activeTab === 'publicites' && (
+          <div className="space-y-6 animate-in fade-in">
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-black text-white flex items-center gap-2">
+                  <Megaphone className="w-5 h-5 text-emerald-400" />
+                  <span>Gestion Publicités Automatique</span>
+                  <span className="text-xs font-mono font-bold bg-emerald-500/20 text-emerald-300 px-2.5 py-0.5 rounded-full border border-emerald-500/30">
+                    {pubs.filter((p) => getPubStatus(p) === 'active').length} active(s)
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  Les publicités s'affichent automatiquement entre leur date de début et leur date de fin, puis disparaissent sans intervention dès expiration.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={refreshPubs}
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 border border-slate-700"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Actualiser</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={openAddPubModal}
+                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs transition-all shadow-lg shadow-emerald-500/20 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Ajouter une pub</span>
+                </button>
+              </div>
+            </div>
+
+            {pubs.length === 0 ? (
+              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-12 text-center text-slate-500 space-y-3">
+                <Megaphone className="w-12 h-12 mx-auto text-slate-600" />
+                <h3 className="text-sm font-bold text-slate-300">Aucune publicité enregistrée</h3>
+                <p className="text-xs text-slate-500">
+                  Cliquez sur "Ajouter une pub" pour publier votre première annonce sponsorisée.
+                </p>
+                <button
+                  type="button"
+                  onClick={openAddPubModal}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Ajouter une pub</span>
+                </button>
+              </div>
+            ) : (
+              <div className="bg-slate-900 border border-slate-800 rounded-3xl shadow-xl overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs sm:text-sm">
+                    <thead className="bg-slate-950 text-slate-400 text-[11px] uppercase font-mono tracking-wider border-b border-slate-800">
+                      <tr>
+                        <th className="py-3.5 px-4 font-bold">Publicité</th>
+                        <th className="py-3.5 px-4 font-bold">Période</th>
+                        <th className="py-3.5 px-4 font-bold">Position & Tarif</th>
+                        <th className="py-3.5 px-4 font-bold">Statut</th>
+                        <th className="py-3.5 px-4 font-bold text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60 font-sans">
+                      {pubs.map((pub) => {
+                        const status = getPubStatus(pub);
+                        const thumbUrl = pub.image_url || pub.image;
+                        const positionLabel =
+                          pub.position === 'accueil'
+                            ? 'Accueil'
+                            : pub.position === 'pharmacie'
+                            ? 'Pharmacie'
+                            : 'Espace Pub';
+
+                        return (
+                          <tr key={pub.id} className="hover:bg-slate-850/50 transition-colors">
+                            <td className="py-3.5 px-4">
+                              <div className="flex items-center gap-3 min-w-[200px]">
+                                <div className="w-16 h-12 rounded-xl bg-slate-950 border border-slate-800 overflow-hidden shrink-0 flex items-center justify-center">
+                                  {thumbUrl ? (
+                                    <img
+                                      src={thumbUrl}
+                                      alt={pub.titre}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <ImageIcon className="w-5 h-5 text-slate-600" />
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="font-black text-white text-xs sm:text-sm truncate max-w-[220px]">
+                                    {pub.titre}
+                                  </p>
+                                  <p className="text-[11px] text-emerald-400 font-bold truncate max-w-[220px]">
+                                    {pub.entreprise || 'Partenaire'}
+                                  </p>
+                                  {pub.lien && (
+                                    <a
+                                      href={pub.lien}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 text-[10px] text-sky-400 hover:underline mt-0.5"
+                                    >
+                                      <span>Voir lien</span>
+                                      <ExternalLink className="w-2.5 h-2.5" />
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4 font-mono text-xs text-slate-300 whitespace-nowrap">
+                              <div className="flex items-center gap-1.5">
+                                <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                                <span>
+                                  {pub.date_debut} → {pub.date_fin}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <div className="space-y-1">
+                                <span className="inline-flex px-2 py-0.5 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 text-[10px] font-bold uppercase">
+                                  {positionLabel}
+                                </span>
+                                {pub.note_tarif && (
+                                  <p className="text-[11px] text-amber-300 font-medium">
+                                    {pub.note_tarif}
+                                  </p>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <span
+                                className={`inline-flex px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                                  status === 'active'
+                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                    : status === 'expired'
+                                    ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                                }`}
+                              >
+                                {status === 'active'
+                                  ? 'Active'
+                                  : status === 'expired'
+                                  ? 'Expirée'
+                                  : status === 'scheduled'
+                                  ? 'Programmée'
+                                  : 'Désactivée'}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4 text-right">
+                              <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditPubModal(pub)}
+                                  className="px-2.5 py-1.5 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 text-xs font-bold transition-all cursor-pointer flex items-center gap-1"
+                                  title="Modifier ou prolonger la date de fin"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  <span>Modifier</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleTogglePubActif(pub)}
+                                  className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
+                                    pub.actif
+                                      ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/30'
+                                      : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30'
+                                  }`}
+                                >
+                                  <Power className="w-3.5 h-3.5" />
+                                  <span>{pub.actif ? 'Désactiver' : 'Activer'}</span>
+                                </button>
+                                {confirmDeletePubId === pub.id ? (
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeletePub(pub)}
+                                      className="px-2.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-black cursor-pointer"
+                                    >
+                                      Confirmer
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeletePubId(null)}
+                                      className="px-2 py-1.5 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold cursor-pointer"
+                                    >
+                                      Annuler
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeletePubId(pub.id)}
+                                    className="px-2.5 py-1.5 rounded-xl bg-red-950/60 hover:bg-red-900 text-red-300 border border-red-500/30 text-xs font-bold transition-all cursor-pointer flex items-center gap-1"
+                                    title="Supprimer cette publicité"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Supprimer</span>
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </main>
 
       {/* Modal d'inspection de la conversation pour modération Super Admin */}
@@ -2018,6 +2484,234 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           showToast(`⚡ Abonnement de "${updated.nom}" activé avec succès en DB ! Compte à rebours synchronisé.`);
         }}
       />
+
+      {/* Modal Ajouter / Modifier (Prolonger) Publicité */}
+      {isPubModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-xl w-full p-5 sm:p-6 shadow-2xl text-slate-100 space-y-4 my-auto">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
+                  <Megaphone className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-black text-white text-base">
+                    {editingPub ? 'Modifier / Prolonger la pub' : 'Ajouter une publicité'}
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Affichage automatique entre la date de début et la date de fin.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPubModalOpen(false);
+                  setEditingPub(null);
+                }}
+                className="p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {pubFormError && (
+              <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-red-200 text-xs font-semibold">
+                {pubFormError}
+              </div>
+            )}
+
+            <form onSubmit={handleSavePub} className="space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                    Titre de la pub *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={pubTitre}
+                    onChange={(e) => setPubTitre(e.target.value)}
+                    placeholder="Ex : Promo Bilan Santé -20%"
+                    className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                    Entreprise / Annonceur
+                  </label>
+                  <input
+                    type="text"
+                    value={pubEntreprise}
+                    onChange={(e) => setPubEntreprise(e.target.value)}
+                    placeholder="Ex : Clinique Espoir Lomé"
+                    className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                  Image (lien URL ou upload fichier)
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={pubImageUrl}
+                    onChange={(e) => setPubImageUrl(e.target.value)}
+                    placeholder="https://... (ou uploader ci-contre)"
+                    className="flex-1 h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-400"
+                  />
+                  <label className="h-10 px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{pubUploadingImage ? 'Envoi...' : 'Uploader'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handlePubImageFileChange}
+                      disabled={pubUploadingImage}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                {pubImageUrl && (
+                  <div className="mt-2 h-24 rounded-xl overflow-hidden border border-slate-800 bg-slate-950">
+                    <img
+                      src={pubImageUrl}
+                      alt="Aperçu"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                  Lien de redirection (WhatsApp ou Site Web)
+                </label>
+                <input
+                  type="text"
+                  value={pubLien}
+                  onChange={(e) => setPubLien(e.target.value)}
+                  placeholder="https://wa.me/228... ou https://siteweb.com"
+                  className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                    Date de début *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={pubDateDebut}
+                    onChange={(e) => setPubDateDebut(e.target.value)}
+                    className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-bold uppercase text-slate-400">
+                      Date de fin *
+                    </label>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleExtendPubDays(30)}
+                        className="px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 text-[10px] font-bold cursor-pointer"
+                      >
+                        +1 mois
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleExtendPubDays(90)}
+                        className="px-1.5 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 text-[10px] font-bold cursor-pointer"
+                      >
+                        +3 mois
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="date"
+                    required
+                    value={pubDateFin}
+                    onChange={(e) => setPubDateFin(e.target.value)}
+                    className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                    Position d'affichage
+                  </label>
+                  <select
+                    value={pubPosition}
+                    onChange={(e) => setPubPosition(e.target.value as PubPosition)}
+                    className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-400"
+                  >
+                    <option value="espace_pub">Espace Pub</option>
+                    <option value="accueil">Accueil</option>
+                    <option value="pharmacie">Pharmacie</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                    Note tarif interne (aide-mémoire)
+                  </label>
+                  <input
+                    type="text"
+                    value={pubNoteTarif}
+                    onChange={(e) => setPubNoteTarif(e.target.value)}
+                    placeholder="Ex : 1 mois = 25.000 FCFA"
+                    className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center justify-between p-3 rounded-2xl bg-slate-950 border border-slate-800 cursor-pointer">
+                <div>
+                  <span className="text-xs font-bold text-white block">
+                    Publicité activée (ON / OFF)
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Si désactivée, la pub reste enregistrée mais n'apparaît pas aux utilisateurs.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={pubActif}
+                  onChange={(e) => setPubActif(e.target.checked)}
+                  className="w-5 h-5 accent-emerald-500 cursor-pointer"
+                />
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPubModalOpen(false);
+                    setEditingPub(null);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={pubSaving || pubUploadingImage}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-black text-xs cursor-pointer shadow-lg shadow-emerald-500/20"
+                >
+                  {pubSaving ? 'Enregistrement...' : 'Enregistrer'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

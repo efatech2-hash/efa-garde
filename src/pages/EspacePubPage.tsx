@@ -1,25 +1,51 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pub } from '../types';
-import { loadPubs } from '../services/store';
+import {
+  fetchPublicites,
+  loadActivePubs,
+  subscribeToStore,
+} from '../services/store';
 import {
   Megaphone,
   ExternalLink,
   MessageCircle,
   Sparkles,
   Calendar,
-  Tag,
   ShieldCheck,
   CheckCircle2,
   Building,
-  ArrowRight
+  Image as ImageIcon,
 } from 'lucide-react';
 
 interface EspacePubPageProps {
   onBackToMap?: () => void;
 }
 
+function getSafeExternalUrl(rawUrl?: string): string | null {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return null;
+  if (/^(javascript|data|vbscript):/i.test(trimmed)) return null;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
 export const EspacePubPage: React.FC<EspacePubPageProps> = () => {
-  const [pubs] = useState<Pub[]>(() => loadPubs());
+  const [pubs, setPubs] = useState<Pub[]>(() => loadActivePubs());
+  const [loading, setLoading] = useState<boolean>(true);
+
+  useEffect(() => {
+    const unsub = subscribeToStore(() => {
+      setPubs(loadActivePubs());
+    });
+    fetchPublicites()
+      .then(() => {
+        setPubs(loadActivePubs());
+      })
+      .finally(() => {
+        setLoading(false);
+      });
+    return () => unsub();
+  }, []);
 
   const rawWhatsapp = (import.meta.env.VITE_WHATSAPP_NUMBER || '22896100972').replace(/[^0-9]/g, '');
   const whatsappPubContactUrl = `https://wa.me/${rawWhatsapp}?text=${encodeURIComponent(
@@ -68,83 +94,139 @@ export const EspacePubPage: React.FC<EspacePubPageProps> = () => {
         </a>
       </div>
 
-      {/* Grid 2 colonnes cards pub (Responsive pub cards) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {pubs.map((pub) => (
-          <div
-            key={pub.id}
-            className="group bg-slate-900 border border-slate-800 hover:border-emerald-500/50 rounded-3xl overflow-hidden shadow-xl transition-all duration-300 flex flex-col hover:-translate-y-1 hover:shadow-2xl hover:shadow-emerald-950/20"
-          >
-            {/* Image Container with Badge "Sponsorisé" */}
-            <div className="relative h-52 sm:h-56 w-full overflow-hidden bg-slate-950">
-              <img
-                src={pub.image}
-                alt={pub.titre}
-                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                loading="lazy"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-slate-900 via-transparent to-transparent opacity-60" />
+      {/* Grid 2 colonnes cards pub ou Etat vide */}
+      {loading && pubs.length === 0 ? (
+        <div className="bg-slate-900/70 border border-slate-800 rounded-3xl p-10 text-center text-slate-400 text-sm">
+          Chargement des offres partenaires...
+        </div>
+      ) : pubs.length === 0 ? (
+        <div className="bg-slate-900 border border-emerald-500/30 rounded-3xl p-8 sm:p-10 text-center space-y-4 shadow-xl">
+          <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center justify-center mx-auto">
+            <Megaphone className="w-7 h-7" />
+          </div>
+          <h3 className="text-lg sm:text-xl font-black text-white">
+            Espace publicitaire disponible - Contactez-nous
+          </h3>
+          <p className="text-xs sm:text-sm text-slate-400 max-w-md mx-auto">
+            Aucune campagne publicitaire n'est active en ce moment. Réservez cet emplacement pour promouvoir votre entreprise ou vos produits de santé.
+          </p>
+          <div className="pt-1">
+            <a
+              href={whatsappPubContactUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-white font-extrabold text-sm shadow-lg shadow-emerald-500/25 transition-all active:scale-95 cursor-pointer"
+            >
+              <MessageCircle className="w-5 h-5 fill-current" />
+              <span>Contacter sur WhatsApp</span>
+            </a>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {pubs.map((pub) => {
+            const imgSrc = pub.image_url || pub.image;
+            const company = pub.entreprise || pub.sponsor;
+            const safeLink = getSafeExternalUrl(pub.lien);
 
-              {/* Badge Sponsorisé */}
-              <div className="absolute top-3.5 left-3.5 flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/90 text-white text-[11px] font-black uppercase tracking-wider shadow-lg backdrop-blur-md">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Sponsorisé</span>
-              </div>
+            const cardContent = (
+              <>
+                {/* Image Container with Badge "Sponsorisé" */}
+                <div className="relative h-52 sm:h-56 w-full overflow-hidden bg-slate-950 flex items-center justify-center">
+                  {imgSrc ? (
+                    <img
+                      src={imgSrc}
+                      alt={pub.titre}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <ImageIcon className="w-12 h-12 text-slate-700" />
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-slate-900 via-transparent to-transparent opacity-60" />
 
-              {/* Prix Badge if available */}
-              {pub.prix && (
-                <div className="absolute bottom-3 right-3 px-3 py-1 rounded-xl bg-slate-900/90 border border-amber-500/40 text-amber-300 text-xs font-black shadow-lg backdrop-blur-md">
-                  {pub.prix}
-                </div>
-              )}
-            </div>
-
-            {/* Content Body */}
-            <div className="p-5 sm:p-6 flex-1 flex flex-col justify-between space-y-4">
-              <div className="space-y-2">
-                {pub.sponsor && (
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1">
-                    <Building className="w-3.5 h-3.5" />
-                    {pub.sponsor}
-                  </span>
-                )}
-
-                <h3 className="text-base sm:text-lg font-black text-white leading-snug group-hover:text-emerald-300 transition-colors">
-                  {pub.titre}
-                </h3>
-
-                {pub.description && (
-                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed font-normal">
-                    {pub.description}
-                  </p>
-                )}
-              </div>
-
-              {/* Footer details & Action */}
-              <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                {pub.date_fin ? (
-                  <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                    <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                    <span>Valable jusqu'au {pub.date_fin}</span>
+                  {/* Badge Sponsorisé */}
+                  <div className="absolute top-3.5 left-3.5 flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/90 text-white text-[11px] font-black uppercase tracking-wider shadow-lg backdrop-blur-md">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Sponsorisé</span>
                   </div>
-                ) : (
-                  <div className="text-[11px] text-slate-400">Offre continue</div>
-                )}
 
+                  {/* Prix Badge if available */}
+                  {pub.prix && (
+                    <div className="absolute bottom-3 right-3 px-3 py-1 rounded-xl bg-slate-900/90 border border-amber-500/40 text-amber-300 text-xs font-black shadow-lg backdrop-blur-md">
+                      {pub.prix}
+                    </div>
+                  )}
+                </div>
+
+                {/* Content Body */}
+                <div className="p-5 sm:p-6 flex-1 flex flex-col justify-between space-y-4">
+                  <div className="space-y-2">
+                    {company && (
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1">
+                        <Building className="w-3.5 h-3.5" />
+                        {company}
+                      </span>
+                    )}
+
+                    <h3 className="text-base sm:text-lg font-black text-white leading-snug group-hover:text-emerald-300 transition-colors">
+                      {pub.titre}
+                    </h3>
+
+                    {pub.description && (
+                      <p className="text-xs sm:text-sm text-slate-300 leading-relaxed font-normal">
+                        {pub.description}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Footer details & Action */}
+                  <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                    {pub.date_fin ? (
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                        <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                        <span>Valable jusqu'au {pub.date_fin}</span>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-slate-400">Offre continue</div>
+                    )}
+
+                    {safeLink && (
+                      <span className="w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-800 group-hover:bg-emerald-600 text-slate-200 group-hover:text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm">
+                        <span>Voir l'offre</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </>
+            );
+
+            if (safeLink) {
+              return (
                 <a
-                  href={pub.lien}
+                  key={pub.id}
+                  href={safeLink}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="w-full sm:w-auto px-4 py-2 rounded-xl bg-slate-800 hover:bg-emerald-600 text-slate-200 hover:text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm group-hover:border-emerald-500/40"
+                  className="group bg-slate-900 border border-slate-800 hover:border-emerald-500/50 rounded-3xl overflow-hidden shadow-xl transition-all duration-300 flex flex-col hover:-translate-y-1 hover:shadow-2xl hover:shadow-emerald-950/20 cursor-pointer"
                 >
-                  <span>Voir l'offre</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
+                  {cardContent}
                 </a>
+              );
+            }
+
+            return (
+              <div
+                key={pub.id}
+                className="group bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden shadow-xl transition-all duration-300 flex flex-col"
+              >
+                {cardContent}
               </div>
-            </div>
-          </div>
-        ))}
-      </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Assurance / Confiance Note */}
       <div className="p-4 bg-slate-900/60 border border-slate-800 rounded-2xl flex items-center justify-center gap-3 text-xs text-slate-400 text-center">

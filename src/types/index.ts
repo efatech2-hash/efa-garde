@@ -53,13 +53,22 @@ export interface Pharmacie {
   updated_at?: string;
 }
 
+export type PubPosition = 'accueil' | 'espace_pub' | 'pharmacie';
+
 export interface Pub {
   id: string;
-  image: string;
   titre: string;
+  entreprise?: string;
+  image_url?: string;
+  image?: string;
   lien: string;
-  prix?: string;
+  date_debut?: string;
   date_fin?: string;
+  actif?: boolean;
+  position?: PubPosition;
+  note_tarif?: string;
+  created_at?: string;
+  prix?: string;
   description?: string;
   sponsor?: string;
 }
