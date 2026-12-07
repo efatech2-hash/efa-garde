@@ -467,27 +467,20 @@ export const Map: React.FC<MapProps> = ({
 
                     {(() => {
                       const isGarde = Boolean(p.is_garde ?? p.is_online);
-                      const isActive = p.is_active !== false;
                       return (
                         <span
                           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold shrink-0 ${
                             isGarde
                               ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                              : isActive
-                              ? 'bg-blue-500/15 text-blue-300 border border-blue-500/40'
-                              : 'bg-slate-800 text-slate-400 border border-slate-700'
+                              : 'bg-red-500/15 text-red-300 border border-red-500/40'
                           }`}
                         >
                           <span
                             className={`w-1.5 h-1.5 rounded-full ${
-                              isGarde
-                                ? 'bg-emerald-400 animate-pulse'
-                                : isActive
-                                ? 'bg-blue-400'
-                                : 'bg-slate-500'
+                              isGarde ? 'bg-emerald-400 animate-pulse' : 'bg-red-400'
                             }`}
                           />
-                          {isGarde ? 'DE GARDE' : isActive ? 'OUVERTE' : 'FERMÉE'}
+                          {isGarde ? 'DE GARDE' : 'Fermé'}
                         </span>
                       );
                     })()}
@@ -498,27 +491,36 @@ export const Map: React.FC<MapProps> = ({
                     <span className="truncate">{p.adresse}</span>
                   </div>
 
-                  {/* Actions faciles au pouce : Appeler, Itinéraire, Chatter */}
+                  {/* Actions faciles au pouce : Appeler (si de garde), Itinéraire, Chatter */}
                   {(() => {
+                    const isGarde = Boolean(p.is_garde ?? p.is_online);
+                    const canCall = isGarde;
                     const canChat = canPharmacyUseChat(p);
+                    const colCount = 1 + (canCall ? 1 : 0) + (canChat ? 1 : 0);
+                    const gridColsClass =
+                      colCount === 3
+                        ? 'grid-cols-3'
+                        : colCount === 2
+                        ? 'grid-cols-2'
+                        : 'grid-cols-1';
                     return (
                       <div
-                        className={`grid ${
-                          canChat ? 'grid-cols-3' : 'grid-cols-2'
-                        } gap-2 pt-2 border-t border-slate-800`}
+                        className={`grid ${gridColsClass} gap-2 pt-2 border-t border-slate-800`}
                       >
-                        <a
-                          href={`tel:${p.tel}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            recordClientContact(p.id);
-                          }}
-                          className="min-h-[46px] flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 font-bold text-xs border border-slate-700 transition-colors"
-                          title="Appeler l'officine"
-                        >
-                          <Phone className="w-3.5 h-3.5" />
-                          <span>Appeler</span>
-                        </a>
+                        {canCall && (
+                          <a
+                            href={`tel:${p.tel}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              recordClientContact(p.id);
+                            }}
+                            className="min-h-[46px] flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 font-bold text-xs border border-slate-700 transition-colors"
+                            title="Appeler l'officine"
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                            <span>Appeler</span>
+                          </a>
+                        )}
 
                         {/* 5. Bouton "Itinéraire" ouvre Google Maps Navigation */}
                         <button

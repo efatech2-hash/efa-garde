@@ -868,15 +868,17 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
             <Info className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
 
-          {/* Call button [📞] */}
-          <a
-            href={`tel:${pharmacy.tel}`}
-            className="p-1.5 sm:px-3 sm:py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center gap-1.5 text-xs font-semibold border border-white/20 transition-all cursor-pointer"
-            title="Appeler l'officine"
-          >
-            <Phone className="w-4 h-4" />
-            <span className="hidden sm:inline">Appeler</span>
-          </a>
+          {/* Call button [📞] : visible uniquement si de garde */}
+          {Boolean(pharmacy?.is_garde ?? pharmacy?.is_online) && (
+            <a
+              href={`tel:${pharmacy.tel}`}
+              className="p-1.5 sm:px-3 sm:py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center gap-1.5 text-xs font-semibold border border-white/20 transition-all cursor-pointer"
+              title="Appeler l'officine"
+            >
+              <Phone className="w-4 h-4" />
+              <span className="hidden sm:inline">Appeler</span>
+            </a>
+          )}
 
           {/* Menu Options ... (Bloquer / Signaler) */}
           <div className="relative">

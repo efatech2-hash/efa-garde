@@ -281,12 +281,12 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
       });
 
       if (!res.garde) {
-        setGardeError(res.error || "Impossible d'enregistrer la garde dans Supabase.");
+        setGardeError(res.error || "Impossible d'enregistrer la garde.");
         return;
       }
 
       setShowAddModal(false);
-      setGardeFeedback('Garde enregistrée en base Supabase (`garde_planning`).');
+      setGardeFeedback('Garde enregistrée avec succès.');
       setTimeout(() => setGardeFeedback(null), 4000);
       await refreshPharmaData();
       fetchApprovedPharmacies().catch(() => {});
@@ -1002,10 +1002,6 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
                     onChange={(e) => setEndDate(e.target.value)}
                     className="w-full h-14 bg-slate-800 text-white p-3 rounded-xl border border-slate-700 focus:outline-none focus:border-emerald-500 text-sm shadow-inner"
                   />
-                </div>
-
-                <div className="p-3 bg-slate-800/60 rounded-xl text-slate-400 border border-slate-700/60">
-                  Enregistrée dans Supabase (<code className="text-emerald-400">garde_planning</code>) — conservée même après vidage de cache ou changement d&apos;appareil.
                 </div>
 
                 <div className="flex items-center justify-end gap-2 pt-2">

@@ -20,7 +20,7 @@ export const PharmacyCard: React.FC<PharmacyCardProps> = ({
   userLocation,
 }) => {
   const isOnline = Boolean(pharmacy.is_garde ?? pharmacy.is_online);
-  const isActive = pharmacy.is_active !== false;
+  const canCall = isOnline;
   const canChat = canPharmacyUseChat(pharmacy);
   const tier = getPharmacyListTier(pharmacy);
   const isPopulaire = tier === 0;
@@ -81,9 +81,7 @@ export const PharmacyCard: React.FC<PharmacyCardProps> = ({
           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold ${
             isOnline
               ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50'
-              : isActive
-              ? 'bg-blue-500/15 text-blue-300 border border-blue-500/40'
-              : 'bg-slate-800 text-slate-400 border border-slate-700'
+              : 'bg-red-500/15 text-red-300 border border-red-500/40'
           }`}
         >
           {isOnline ? (
@@ -91,15 +89,10 @@ export const PharmacyCard: React.FC<PharmacyCardProps> = ({
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
               DE GARDE
             </>
-          ) : isActive ? (
-            <>
-              <span className="w-2 h-2 rounded-full bg-blue-400"></span>
-              OUVERTE
-            </>
           ) : (
             <>
-              <span className="w-2 h-2 rounded-full bg-slate-500"></span>
-              FERMÉE
+              <span className="w-2 h-2 rounded-full bg-red-400"></span>
+              Fermé
             </>
           )}
         </span>
@@ -150,18 +143,24 @@ export const PharmacyCard: React.FC<PharmacyCardProps> = ({
       {/* Action Buttons Grid */}
       <div
         className={`grid grid-cols-1 ${
-          canChat ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+          1 + (canCall ? 1 : 0) + (canChat ? 1 : 0) === 3
+            ? 'sm:grid-cols-3'
+            : 1 + (canCall ? 1 : 0) + (canChat ? 1 : 0) === 2
+            ? 'sm:grid-cols-2'
+            : 'sm:grid-cols-1'
         } gap-2.5 pt-2 border-t border-slate-800`}
       >
-        {/* Appeler */}
-        <a
-          href={`tel:${pharmacy.tel}`}
-          onClick={() => recordClientContact(pharmacy.id)}
-          className="min-h-[48px] flex items-center justify-center gap-2 px-3 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 hover:text-emerald-200 border border-slate-700 font-bold text-sm transition-all shadow active:scale-95"
-        >
-          <Phone className="w-4 h-4 text-emerald-400" />
-          <span>Appeler</span>
-        </a>
+        {/* Appeler : visible UNIQUEMENT si la pharmacie est de garde */}
+        {canCall && (
+          <a
+            href={`tel:${pharmacy.tel}`}
+            onClick={() => recordClientContact(pharmacy.id)}
+            className="min-h-[48px] flex items-center justify-center gap-2 px-3 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 hover:text-emerald-200 border border-slate-700 font-bold text-sm transition-all shadow active:scale-95"
+          >
+            <Phone className="w-4 h-4 text-emerald-400" />
+            <span>Appeler</span>
+          </a>
+        )}
 
         {/* Bouton "Itinéraire" : ouvre Google Maps itinéraire Client -> Pharmacie */}
         <button

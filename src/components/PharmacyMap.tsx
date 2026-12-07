@@ -247,11 +247,7 @@ export const PharmacyMap: React.FC<PharmacyMapProps> = ({
         bgClass = 'bg-slate-600 border-slate-400 text-slate-200 opacity-95';
       }
 
-      const statusBadge = isGarde
-        ? 'De garde'
-        : isActivePharma
-        ? 'Ouverte'
-        : 'Fermée';
+      const statusBadge = isGarde ? 'De garde' : 'Fermé';
 
       const labelContent = `${p.nom} • ${statusBadge}${distanceText}`;
 
