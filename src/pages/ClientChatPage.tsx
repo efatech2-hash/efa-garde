@@ -654,7 +654,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
     setIsSending(true);
     try {
       const imageUrl = await uploadMediaToSupabase(pendingPhoto.file, 'images');
-      addMessage(conversation.id, 'client', pendingPhoto.caption.trim() || '📷 Photo', {
+      addMessage(conversation.id, 'client', pendingPhoto.caption.trim() || '[image]', {
         type: 'image',
         media_url: imageUrl,
         senderId: clientId,
@@ -1047,11 +1047,11 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
                   )}
 
                   {/* Text message content */}
-                  {m.text && m.text !== '📷 Photo' && (
+                  {m.texte && m.texte !== '[image]' && m.texte !== '📷 Photo' && (
                     <p className={`text-sm md:text-base leading-relaxed break-words whitespace-pre-wrap font-normal ${
                       isMe ? 'text-white' : 'text-[#111b21]'
                     }`}>
-                      {m.text}
+                      {m.texte}
                     </p>
                   )}
 

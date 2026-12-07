@@ -69,7 +69,7 @@ export function useUnreadConversations(
     if (channel) {
       channel.onmessage = (event) => {
         if (event.data?.type === 'NEW_MESSAGE') {
-          const { receiverId, content, sender } = event.data;
+          const { receiverId, texte, sender } = event.data;
           const targetUid = currentUidRef.current;
           const isTargetReceiver =
             receiverId === targetUid ||
@@ -88,7 +88,7 @@ export function useUnreadConversations(
             ) {
               try {
                 new Notification('EFA Garde', {
-                  body: content || 'Nouveau message reçu',
+                  body: texte || 'Nouveau message reçu',
                   icon: '/icon-512.png',
                 });
               } catch {
@@ -141,7 +141,7 @@ export function useUnreadConversations(
                   ) {
                     try {
                       new Notification('EFA Garde', {
-                        body: newMsg.content || newMsg.text || 'Nouveau message',
+                        body: newMsg.texte || 'Nouveau message',
                         icon: '/icon-512.png',
                       });
                     } catch {}

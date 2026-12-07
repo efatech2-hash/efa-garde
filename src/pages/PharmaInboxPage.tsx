@@ -507,7 +507,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
     setIsSendingPhoto(true);
     try {
       const url = await uploadMediaToSupabase(pendingPhoto.file, 'images');
-      addMessage(selectedConv.id, 'pharma', pendingPhoto.caption.trim() || '📷 Photo', {
+      addMessage(selectedConv.id, 'pharma', pendingPhoto.caption.trim() || '[image]', {
         type: 'image',
         media_url: url,
         senderId: currentPharma?.id,
@@ -933,11 +933,11 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
                             />
                           )}
 
-                          {m.text && m.text !== '📷 Photo' && (
+                          {m.texte && m.texte !== '[image]' && m.texte !== '📷 Photo' && (
                             <p className={`text-[14px] leading-relaxed break-words whitespace-pre-wrap ${
                               isMe ? 'text-white' : 'text-[#111b21]'
                             }`}>
-                              {m.text}
+                              {m.texte}
                             </p>
                           )}
 

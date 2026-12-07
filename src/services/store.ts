@@ -2813,8 +2813,7 @@ export async function fetchConversations(
               receiver_id: rawM.receiver_id,
               sender_type: rawM.sender_type || deducedSender,
               sender: deducedSender,
-              content: rawM.content || rawM.text || '',
-              text: rawM.text || rawM.content || '',
+              texte: String(rawM.texte ?? ''),
               type: rawM.type || 'text',
               media_url: rawM.media_url,
               audio_duration: rawM.audio_duration,
@@ -2841,7 +2840,7 @@ export async function fetchConversations(
                 ? '🎤 Message vocal'
                 : mObj.type === 'image'
                 ? '📷 Photo'
-                : mObj.text || '';
+                : mObj.texte || '';
 
             if (!existingConv) {
               const pId =
@@ -3352,8 +3351,7 @@ export async function fetchMessages(
               pharmacy_id: m.pharmacy_id || conv?.pharmacy_id,
               client_id: m.client_id || conv?.client_id,
               sender: deducedSender,
-              text: m.text || m.content || '',
-              content: m.content || m.text || '',
+              texte: String(m.texte ?? ''),
             };
           })
           .filter((m) => !isMessageExpired(m))
@@ -3375,7 +3373,7 @@ export async function fetchMessages(
 export function addMessage(
   conversationId: string,
   sender: 'client' | 'pharma' | 'admin',
-  text: string,
+  texteInput: string,
   mediaOptions?: {
     type?: 'text' | 'image' | 'audio';
     media_url?: string;
@@ -3404,6 +3402,18 @@ export function addMessage(
     if (conv.blocked_by_type === 'client' && sender === 'pharma') {
       throw new Error('Cette conversation a été bloquée par le client.');
     }
+  }
+
+  const trimmedTexte = (texteInput ?? '').trim();
+  const safeTexte =
+    trimmedTexte ||
+    (mediaOptions?.type === 'image'
+      ? '[image]'
+      : mediaOptions?.type === 'audio'
+      ? '🎤 Message vocal'
+      : '');
+  if (!safeTexte) {
+    throw new Error('Le message ne peut pas être vide.');
   }
 
   const list = (memoryMessages[safeConversationId] || []).filter(
@@ -3477,8 +3487,7 @@ export function addMessage(
     receiver_id: receiverId,
     sender_type: mediaOptions?.senderType || sender,
     sender,
-    content: text,
-    text,
+    texte: safeTexte,
     type: mediaOptions?.type || 'text',
     media_url: mediaOptions?.media_url,
     audio_duration: mediaOptions?.audio_duration,
@@ -3496,7 +3505,7 @@ export function addMessage(
       ? '🎤 Message vocal'
       : mediaOptions?.type === 'image'
       ? '📷 Photo'
-      : text;
+      : safeTexte;
 
   if (cIdx !== -1) {
     memoryConversations[cIdx].last_message = summary;
@@ -3523,16 +3532,16 @@ export function addMessage(
       realtimeBus.postMessage({
         type: 'NEW_MESSAGE',
         message: newMsg,
-        conversationId,
+        conversationId: safeConversationId,
         receiverId,
         sender,
-        content: text,
+        texte: safeTexte,
       });
     } catch {}
   }
 
   // 4. Synchronisation Supabase : garantir `conversations` puis INSERT `messages`
-  //    avec conversation_id + sender_id + pharmacy_id + client_id (100% UUID valides)
+  //    avec conversation_id + sender_id + texte (100% UUID valides, texte NOT NULL)
   void (async () => {
     try {
       const sb = getSupabaseClient();
@@ -3605,8 +3614,7 @@ export function addMessage(
         receiver_id: finalReceiverId,
         sender_type: newMsg.sender_type,
         sender: newMsg.sender,
-        content: newMsg.content,
-        text: newMsg.text,
+        texte: safeTexte,
         type: newMsg.type,
         media_url: newMsg.media_url || null,
         audio_duration: newMsg.audio_duration || null,
@@ -3619,7 +3627,7 @@ export function addMessage(
 
       if (msgErr) {
         console.warn(
-          '[EFA CHAT] INSERT messages complet échoué, tentative core (conversation_id + sender_id + pharmacy_id + client_id):',
+          '[EFA CHAT] INSERT messages complet échoué, tentative core (conversation_id + sender_id + texte):',
           msgErr.message
         );
         const coreMsgRes = await sb.from('messages').insert([
@@ -3631,8 +3639,7 @@ export function addMessage(
             client_id: finalClientId,
             receiver_id: finalReceiverId,
             sender: newMsg.sender,
-            content: newMsg.content,
-            text: newMsg.text,
+            texte: safeTexte,
             type: newMsg.type,
             created_at: newMsg.created_at,
           },
@@ -3649,8 +3656,7 @@ export function addMessage(
             pharmacy_id: finalPharmacyId,
             client_id: finalClientId,
             sender: newMsg.sender,
-            content: newMsg.content,
-            text: newMsg.text,
+            texte: safeTexte,
             created_at: newMsg.created_at,
           },
         ]);
@@ -3658,14 +3664,12 @@ export function addMessage(
       }
 
       if (msgErr) {
-        console.warn('[EFA CHAT] Tentative 4 INSERT messages minimal:', msgErr.message);
+        console.warn('[EFA CHAT] Tentative 4 INSERT messages strict { conversation_id, sender_id, texte }:', msgErr.message);
         const res4 = await sb.from('messages').insert([
           {
             conversation_id: targetConvId,
             sender_id: finalSenderId,
-            pharmacy_id: finalPharmacyId,
-            client_id: finalClientId,
-            content: newMsg.content,
+            texte: safeTexte,
           },
         ]);
         msgErr = res4.error;
@@ -4508,8 +4512,7 @@ export function initSupabaseRealtime(): void {
                 sender_type: newMsg.sender_type || resolvedSender,
                 sender_id: newMsg.sender_id,
                 receiver_id: newMsg.receiver_id,
-                text: newMsg.text || newMsg.content || '',
-                content: newMsg.content || newMsg.text || '',
+                texte: String(newMsg.texte ?? ''),
                 created_at: newMsg.created_at || new Date().toISOString(),
                 expires_at: newMsg.expires_at,
                 is_read: Boolean(newMsg.is_read),
@@ -4533,7 +4536,7 @@ export function initSupabaseRealtime(): void {
                   ? '🎤 Message vocal'
                   : msgObj.type === 'image'
                   ? '📷 Photo'
-                  : msgObj.text || '';
+                  : msgObj.texte || '';
               if (convIdx >= 0) {
                 memoryConversations[convIdx] = {
                   ...memoryConversations[convIdx],

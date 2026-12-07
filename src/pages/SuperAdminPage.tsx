@@ -1614,7 +1614,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                             {isAdminSender ? '👑 Super Admin' : `🏥 ${selectedChatPharma.nom}`}
                           </div>
                           <p className="whitespace-pre-wrap break-words leading-relaxed">
-                            {m.text || m.content}
+                            {m.texte}
                           </p>
                           <div className="text-[9px] opacity-70 mt-1 text-right">
                             {new Date(m.created_at).toLocaleTimeString('fr-FR', {
@@ -1971,7 +1971,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                           🎤 Message vocal ({m.audio_duration || 0}s)
                         </div>
                       )}
-                      <p className="whitespace-pre-wrap leading-relaxed">{m.text}</p>
+                      <p className="whitespace-pre-wrap leading-relaxed">{m.texte}</p>
                     </div>
                   </div>
                 ))

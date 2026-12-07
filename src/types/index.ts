@@ -121,8 +121,7 @@ export interface Message {
   receiver_id?: string;
   sender_type?: 'client' | 'pharma' | 'admin' | 'system';
   sender: 'client' | 'pharma' | 'admin';
-  content?: string;
-  text: string;
+  texte: string;
   is_read?: boolean;
   created_at: string;
   expires_at?: string; // created_at + 24h (suppression automatique 24h)
