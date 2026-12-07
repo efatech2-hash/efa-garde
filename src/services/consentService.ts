@@ -1,4 +1,4 @@
-import { supabase } from '../lib/supabase';
+import { getSupabaseClient } from '../services/store';
 
 export interface UserConsentRecord {
   user_id: string;
@@ -79,8 +79,9 @@ export async function checkUserConsent(): Promise<boolean> {
   // 2. Check distant Supabase table user_consents
   const userId = getOrCreateUserId();
   try {
-    if (supabase) {
-      const { data, error } = await supabase
+    const sb = getSupabaseClient();
+    if (sb) {
+      const { data, error } = await sb
         .from('user_consents')
         .select('consent')
         .eq('user_id', userId)
@@ -138,8 +139,9 @@ export async function saveUserConsent(): Promise<UserConsentRecord> {
 
   // 2. Insertion dans table Supabase user_consents
   try {
-    if (supabase) {
-      await supabase.from('user_consents').insert([
+    const sb = getSupabaseClient();
+    if (sb) {
+      await sb.from('user_consents').insert([
         {
           user_id: record.user_id,
           date: record.date,

@@ -3,6 +3,7 @@ import L from 'leaflet';
 import { Pharmacie } from '../types';
 import { LOME_CENTER, getDistance, formatDistanceShort } from '../utils/geo';
 import { getSupabaseClient, fetchGardePlanningStatus } from '../services/store';
+import { isNetworkFetchError } from '../lib/supabase.ts';
 import { Target, AlertCircle } from 'lucide-react';
 
 interface PharmacyMapProps {
@@ -43,6 +44,11 @@ export const PharmacyMap: React.FC<PharmacyMapProps> = ({
           .select('*')
           .eq('is_active', true);
 
+        if (error && isNetworkFetchError(error)) {
+          console.warn('[PharmacyMap] Réseau indisponible:', error.message);
+          return;
+        }
+
         if (error || !Array.isArray(data) || data.length === 0) {
           const fallbackRes = await client
             .from('pharmacies')
@@ -53,7 +59,11 @@ export const PharmacyMap: React.FC<PharmacyMapProps> = ({
         }
 
         if (error) {
-          console.error('[PharmacyMap] Erreur SELECT pharmacies:', error.message);
+          if (isNetworkFetchError(error)) {
+            console.warn('[PharmacyMap] SELECT pharmacies réseau indisponible:', error.message);
+          } else {
+            console.error('[PharmacyMap] Erreur SELECT pharmacies:', error.message);
+          }
           return;
         }
         if (active && Array.isArray(data)) {

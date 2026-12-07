@@ -14,9 +14,9 @@ import {
   subscribeToStore,
   fetchPharmacyById,
   fetchApprovedPharmacies,
+  getSupabaseClient,
 } from '../services/store';
 import { getSession } from '../lib/auth';
-import { supabase } from '../lib/supabase';
 import { PharmaLayout } from '../components/PharmaLayout';
 import { Logo } from '../components/Logo';
 import { SubscriptionCountdown } from '../components/SubscriptionCountdown';
@@ -101,7 +101,10 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
       }
     }).catch(() => {});
 
-    const channel = supabase
+    const sb = getSupabaseClient();
+    if (!sb) return;
+
+    const channel = sb
       .channel('pharmacie-dashboard-' + targetId)
       .on(
         'postgres_changes',
@@ -122,7 +125,7 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
       .subscribe();
 
     return () => {
-      supabase.removeChannel(channel);
+      sb.removeChannel(channel);
     };
   }, [targetId]);
 
@@ -143,8 +146,14 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
     setPaymentNotice15000(null);
 
     try {
+      const sb = getSupabaseClient();
+      if (!sb) {
+        setPaymentNotice15000('Service de paiement indisponible sans connexion Supabase.');
+        setIsCallingPayment15000(false);
+        return;
+      }
       console.log('Appel de la passerelle de paiement pour 15.000 FCFA...');
-      const { data, error } = await supabase.functions.invoke('create-payment', {
+      const { data, error } = await sb.functions.invoke('create-payment', {
         body: {
           amount: 15000,
           currency: 'FCFA',

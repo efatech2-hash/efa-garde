@@ -28,6 +28,7 @@ import {
   getOrCreateSuperAdminConversation,
   addMessage,
   markConversationAsRead,
+  SUPER_ADMIN_UUID,
 } from '../services/store';
 import { checkRateLimit } from '../utils/security';
 import { Logo } from '../components/Logo';
@@ -255,7 +256,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       setSelectedChatPharma(targetPharma);
     }
     const conv = getOrCreateSuperAdminConversation(targetPharma.id);
-    markConversationAsRead(conv.id, 'admin', 'super-admin');
+    markConversationAsRead(conv.id, 'admin', SUPER_ADMIN_UUID);
     setAdminChatMessages(loadMessages(conv.id));
     fetchConversations().catch(() => {});
     fetchMessages(conv.id)
@@ -277,7 +278,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     if (!clean || !selectedChatPharma) return;
     const conv = getOrCreateSuperAdminConversation(selectedChatPharma.id);
     addMessage(conv.id, 'admin', clean, {
-      senderId: 'super-admin',
+      senderId: SUPER_ADMIN_UUID,
       receiverId: selectedChatPharma.id,
       senderType: 'admin',
     });

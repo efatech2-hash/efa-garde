@@ -14,7 +14,12 @@ import {
   Abonnement,
   DemandeAbonnement,
 } from '../types';
-import { supabase } from '../lib/supabase';
+import {
+  supabase,
+  isSupabaseConfigured,
+  isValidSupabaseCredentials,
+  isNetworkFetchError,
+} from '../lib/supabase.ts';
 import { validateUploadedFile } from '../utils/security';
 
 /* =========================================================
@@ -59,6 +64,21 @@ if (typeof window !== 'undefined') {
     localStorage.removeItem('efa_validated_codes_v1');
     localStorage.removeItem('efa_itinerary_clicks_v1');
     localStorage.removeItem('efa_signalements');
+
+    const storedCid = localStorage.getItem('client_id');
+    const storedEfaCid = localStorage.getItem('efa_client_id');
+    const validCid =
+      storedCid && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(storedCid.trim())
+        ? storedCid.trim()
+        : storedEfaCid && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(storedEfaCid.trim())
+        ? storedEfaCid.trim()
+        : null;
+    if (storedCid && !validCid) {
+      localStorage.removeItem('client_id');
+    }
+    if (storedEfaCid && !validCid) {
+      localStorage.removeItem('efa_client_id');
+    }
   } catch {
     // ignore
   }
@@ -163,21 +183,26 @@ export function getSupabaseClient(): SupabaseClient | null {
     ''
   ).trim();
 
-  if (envUrl && envKey) {
+  if (isValidSupabaseCredentials(envUrl, envKey)) {
     return supabase;
   }
 
   const config = getStoredSupabaseConfig();
-  if (config.url && config.anonKey) {
+  if (isValidSupabaseCredentials(config.url, config.anonKey)) {
     if (!activeSupabaseClient) {
-      activeSupabaseClient = createClient(config.url, config.anonKey, {
+      activeSupabaseClient = createClient(config.url.trim(), config.anonKey.trim(), {
         auth: { persistSession: true, autoRefreshToken: true },
         realtime: { params: { eventsPerSecond: 10 } },
       });
     }
     return activeSupabaseClient;
   }
-  return supabase;
+
+  if (isSupabaseConfigured) {
+    return supabase;
+  }
+
+  return null;
 }
 
 /**
@@ -412,7 +437,7 @@ export function sortPharmaciesPriority(list: Pharmacie[]): Pharmacie[] {
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function isValidUuid(val: unknown): val is string {
+export function isValidUuid(val: unknown): val is string {
   return typeof val === 'string' && UUID_REGEX.test(val.trim());
 }
 
@@ -446,6 +471,25 @@ function deterministicUuidFromSeed(seed: string): string {
   const hex = (n: number) => (n >>> 0).toString(16).padStart(8, '0');
   const raw = (hex(h1) + hex(h2) + hex(h3) + hex(h4)).slice(0, 32);
   return `${raw.slice(0, 8)}-${raw.slice(8, 12)}-4${raw.slice(13, 16)}-8${raw.slice(17, 20)}-${raw.slice(20, 32)}`;
+}
+
+export const SUPER_ADMIN_UUID = deterministicUuidFromSeed('efa::super-admin');
+
+export function isSuperAdminId(id?: string | null): boolean {
+  if (!id) return false;
+  const trimmed = id.trim();
+  return trimmed === SUPER_ADMIN_UUID || trimmed === 'super-admin';
+}
+
+export function ensureUuid(val: unknown, fallbackSeed?: string): string {
+  if (isValidUuid(val)) return val.trim();
+  if (typeof val === 'string' && val.trim() === 'super-admin') {
+    return SUPER_ADMIN_UUID;
+  }
+  if (fallbackSeed) {
+    return deterministicUuidFromSeed(fallbackSeed);
+  }
+  return generateUuid();
 }
 
 function parseCoord(val: unknown, fallback: number): number {
@@ -762,6 +806,15 @@ export async function fetchApprovedPharmacies(): Promise<Pharmacie[]> {
         .select('*')
         .eq('is_active', true);
 
+      if (error && isNetworkFetchError(error)) {
+        console.warn(
+          '[EFA GARDE] Réseau indisponible (view_pharmacies_garde):',
+          error.message
+        );
+        const fallbackList = loadApprovedPharmacies();
+        return fallbackList;
+      }
+
       if (error || !Array.isArray(data) || data.length === 0) {
         if (error) {
           console.warn(
@@ -778,7 +831,11 @@ export async function fetchApprovedPharmacies(): Promise<Pharmacie[]> {
       }
 
       if (error) {
-        console.error('[EFA GARDE] Erreur SELECT pharmacies:', error.message);
+        if (isNetworkFetchError(error)) {
+          console.warn('[EFA GARDE] SELECT pharmacies réseau indisponible:', error.message);
+        } else {
+          console.error('[EFA GARDE] Erreur SELECT pharmacies:', error.message);
+        }
       }
 
       if (!error && data && Array.isArray(data)) {
@@ -1613,12 +1670,12 @@ export async function fetchClients(): Promise<Client[]> {
 
 export function getClientDisplayName(clientId: string): string {
   if (!clientId) return '';
+  if (isSuperAdminId(clientId)) return 'Super Admin EFA';
   const normalizedTarget = clientId.replace(/^client-/, '').trim();
   const matched = memoryClients.find(
     (c) =>
       c.id === clientId ||
       c.id === normalizedTarget ||
-      `client-${c.id}` === clientId ||
       c.telephone === normalizedTarget ||
       c.numero_whatsapp === normalizedTarget ||
       c.numero === normalizedTarget
@@ -1931,16 +1988,46 @@ export async function fetchClientsCount(): Promise<number> {
   return memoryClientsCount || memoryClients.length;
 }
 
+let authenticatedClientUuid: string | null = null;
+
 export function getOrCreateClientId(): string {
   if (typeof window === 'undefined') return '00000000-0000-4000-8000-000000000001';
-  let cid =
-    localStorage.getItem('client_id') || localStorage.getItem('efa_client_id');
-  if (!cid) {
-    cid = generateUuid();
+  if (isValidUuid(authenticatedClientUuid)) {
+    localStorage.setItem('client_id', authenticatedClientUuid);
+    localStorage.setItem('efa_client_id', authenticatedClientUuid);
+    return authenticatedClientUuid;
   }
+  const storedRaw =
+    localStorage.getItem('client_id') || localStorage.getItem('efa_client_id');
+  const cid = isValidUuid(storedRaw) ? storedRaw.trim() : generateUuid();
   localStorage.setItem('client_id', cid);
   localStorage.setItem('efa_client_id', cid);
   return cid;
+}
+
+/**
+ * Retourne le vrai UUID Supabase Auth (`auth.users.id`) si le client est connecté,
+ * ou un UUID valide généré par `crypto.randomUUID()` pour un invité (jamais `client-xxx`).
+ */
+export async function resolveClientUuid(): Promise<string> {
+  try {
+    const sb = getSupabaseClient();
+    if (sb) {
+      const { data } = await sb.auth.getUser();
+      const authUid = data?.user?.id;
+      if (isValidUuid(authUid)) {
+        authenticatedClientUuid = authUid.trim();
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('client_id', authenticatedClientUuid);
+          localStorage.setItem('efa_client_id', authenticatedClientUuid);
+        }
+        return authenticatedClientUuid;
+      }
+    }
+  } catch {
+    // fallback invité UUID ci-dessous
+  }
+  return getOrCreateClientId();
 }
 
 /* =========================================================
@@ -2520,7 +2607,11 @@ export async function fetchAbonnements(
         return mapped;
       }
       if (error) {
-        console.error('[EFA GARDE] fetchAbonnements error:', error.message);
+        if (isNetworkFetchError(error)) {
+          console.warn('[EFA GARDE] fetchAbonnements réseau indisponible:', error.message);
+        } else {
+          console.error('[EFA GARDE] fetchAbonnements error:', error.message);
+        }
       }
     }
   } catch (err) {
@@ -2631,7 +2722,7 @@ export async function fetchConversations(
         .select('*')
         .order('last_message_at', { ascending: false });
 
-      if (error) {
+      if (error && !isNetworkFetchError(error)) {
         const fallbackRes = await sb
           .from('conversations')
           .select('*')
@@ -2640,24 +2731,31 @@ export async function fetchConversations(
         error = fallbackRes.error;
       }
 
-      if (error) {
+      if (error && !isNetworkFetchError(error)) {
         const noOrderRes = await sb.from('conversations').select('*');
         data = noOrderRes.data;
         error = noOrderRes.error;
       }
 
       if (error) {
+        if (isNetworkFetchError(error)) {
+          console.warn('[EFA CHAT] SELECT conversations réseau indisponible:', error.message);
+          return loadConversations(pharmacieId, clientId, pharmacyUserId);
+        }
         console.error('[EFA CHAT] SELECT conversations échoué:', error.message, error);
       }
 
       const normalized: Conversation[] = Array.isArray(data)
         ? data.map((row: any) => {
             const pid = row.pharmacy_id || row.pharmacie_id || '';
+            const rawCid = row.client_id || row.admin_id;
             return {
               ...row,
               pharmacy_id: pid,
               pharmacie_id: row.pharmacie_id || pid,
-              client_id: row.client_id || row.admin_id || 'client',
+              client_id: isValidUuid(rawCid)
+                ? rawCid.trim()
+                : ensureUuid(rawCid, `client::${row.id || pid || 'unknown'}`),
               admin_id: row.admin_id || undefined,
             };
           })
@@ -2702,7 +2800,7 @@ export async function fetchConversations(
                 rawM.sender_id === existingConv?.pharmacy_id ||
                 rawM.sender_id === existingConv?.pharmacy_user_id)
                 ? 'pharma'
-                : rawM.sender_id === 'super-admin'
+                : isSuperAdminId(rawM.sender_id)
                 ? 'admin'
                 : 'client');
 
@@ -2750,10 +2848,12 @@ export async function fetchConversations(
                 rawM.pharmacy_id ||
                 (deducedSender === 'pharma' ? rawM.sender_id : rawM.receiver_id) ||
                 '';
-              const clId =
+              const rawClId =
                 rawM.client_id ||
-                (deducedSender === 'client' ? rawM.sender_id : rawM.receiver_id) ||
-                'client';
+                (deducedSender === 'client' ? rawM.sender_id : rawM.receiver_id);
+              const clId = isValidUuid(rawClId)
+                ? rawClId.trim()
+                : ensureUuid(rawClId, `client::${cId}`);
               if (pId || clId) {
                 const synthConv: Conversation = {
                   id: cId,
@@ -2826,8 +2926,29 @@ function remapConversationIdInMemory(oldId: string, newId: string, dbConv?: Part
 }
 
 async function ensureConversationInDB(conv: Conversation): Promise<string> {
-  if (persistedConversationIds.has(conv.id)) return conv.id;
-  const existingPromise = inFlightConversationInserts.get(conv.id);
+  const safeConvId = ensureUuid(
+    conv.id,
+    `${conv.pharmacy_id || 'pharma'}::${conv.client_id || 'client'}`
+  );
+  const safeClientId = isSuperAdminId(conv.client_id)
+    ? SUPER_ADMIN_UUID
+    : ensureUuid(conv.client_id, `client::${safeConvId}`);
+  const safePharmacyId = ensureUuid(
+    conv.pharmacy_id || conv.pharmacie_id,
+    `pharma::${conv.pharmacy_id || conv.pharmacie_id || safeConvId}`
+  );
+  const safePharmacyUserId = ensureUuid(
+    conv.pharmacy_user_id || safePharmacyId,
+    `pharma::${safePharmacyId}`
+  );
+  const safeAdminId = conv.admin_id
+    ? isSuperAdminId(conv.admin_id)
+      ? SUPER_ADMIN_UUID
+      : ensureUuid(conv.admin_id, `admin::${conv.admin_id}`)
+    : undefined;
+
+  if (persistedConversationIds.has(safeConvId)) return safeConvId;
+  const existingPromise = inFlightConversationInserts.get(safeConvId);
   if (existingPromise) {
     return existingPromise;
   }
@@ -2835,13 +2956,13 @@ async function ensureConversationInDB(conv: Conversation): Promise<string> {
   const p = (async (): Promise<string> => {
     try {
       const sb = getSupabaseClient();
-      if (!sb) return conv.id;
+      if (!sb) return safeConvId;
 
       // 1) Vérifie si cet ID existe déjà en DB
       const { data: byIdRow } = await sb
         .from('conversations')
         .select('id')
-        .eq('id', conv.id)
+        .eq('id', safeConvId)
         .limit(1)
         .maybeSingle();
 
@@ -2851,32 +2972,32 @@ async function ensureConversationInDB(conv: Conversation): Promise<string> {
       }
 
       // 2) Vérifie si une conversation existe déjà pour (client_id, pharmacy_id)
-      if (conv.client_id && conv.pharmacy_id) {
+      if (isValidUuid(safeClientId) && isValidUuid(safePharmacyId)) {
         const { data: byPairRows } = await sb
           .from('conversations')
           .select('*')
-          .eq('client_id', conv.client_id)
+          .eq('client_id', safeClientId)
           .or(
-            `pharmacy_id.eq.${conv.pharmacy_id},pharmacie_id.eq.${conv.pharmacy_id}`
+            `pharmacy_id.eq.${safePharmacyId},pharmacie_id.eq.${safePharmacyId}`
           )
           .limit(1);
 
         if (Array.isArray(byPairRows) && byPairRows.length > 0 && byPairRows[0]?.id) {
           const existingDbConv = byPairRows[0];
           persistedConversationIds.add(existingDbConv.id);
-          if (existingDbConv.id !== conv.id) {
-            remapConversationIdInMemory(conv.id, existingDbConv.id, existingDbConv);
+          if (existingDbConv.id !== safeConvId) {
+            remapConversationIdInMemory(safeConvId, existingDbConv.id, existingDbConv);
           }
           return existingDbConv.id;
         }
       }
 
       const fullRow: Record<string, any> = {
-        id: conv.id,
-        client_id: conv.client_id,
-        pharmacy_id: conv.pharmacy_id,
-        pharmacie_id: conv.pharmacie_id || conv.pharmacy_id,
-        pharmacy_user_id: conv.pharmacy_user_id || conv.pharmacy_id,
+        id: safeConvId,
+        client_id: safeClientId,
+        pharmacy_id: safePharmacyId,
+        pharmacie_id: safePharmacyId,
+        pharmacy_user_id: safePharmacyUserId,
         last_message: conv.last_message || '',
         last_message_at: conv.last_message_at || conv.created_at,
         unread_count_pharmacy: conv.unread_count_pharmacy || 0,
@@ -2886,8 +3007,8 @@ async function ensureConversationInDB(conv: Conversation): Promise<string> {
         created_at: conv.created_at,
         updated_at: conv.updated_at,
       };
-      if (conv.admin_id) {
-        fullRow.admin_id = conv.admin_id;
+      if (safeAdminId) {
+        fullRow.admin_id = safeAdminId;
       }
 
       let { error } = await sb
@@ -2906,10 +3027,10 @@ async function ensureConversationInDB(conv: Conversation): Promise<string> {
         const coreRes = await sb.from('conversations').upsert(
           [
             {
-              id: conv.id,
-              client_id: conv.client_id,
-              pharmacy_id: conv.pharmacy_id,
-              pharmacy_user_id: conv.pharmacy_user_id || conv.pharmacy_id,
+              id: safeConvId,
+              client_id: safeClientId,
+              pharmacy_id: safePharmacyId,
+              pharmacy_user_id: safePharmacyUserId,
               last_message: conv.last_message || '',
               last_message_at: conv.last_message_at || conv.created_at,
               created_at: conv.created_at,
@@ -2928,9 +3049,9 @@ async function ensureConversationInDB(conv: Conversation): Promise<string> {
       ) {
         const minRes = await sb.from('conversations').insert([
           {
-            id: conv.id,
-            client_id: conv.client_id,
-            pharmacy_id: conv.pharmacy_id,
+            id: safeConvId,
+            client_id: safeClientId,
+            pharmacy_id: safePharmacyId,
             last_message: conv.last_message || '',
             created_at: conv.created_at,
           },
@@ -2948,8 +3069,8 @@ async function ensureConversationInDB(conv: Conversation): Promise<string> {
           .from('conversations')
           .insert([
             {
-              client_id: conv.client_id,
-              pharmacy_id: conv.pharmacy_id,
+              client_id: safeClientId,
+              pharmacy_id: safePharmacyId,
               last_message: conv.last_message || '',
             },
           ])
@@ -2957,7 +3078,7 @@ async function ensureConversationInDB(conv: Conversation): Promise<string> {
           .single();
         if (!noIdRes.error && noIdRes.data?.id) {
           persistedConversationIds.add(noIdRes.data.id);
-          remapConversationIdInMemory(conv.id, noIdRes.data.id);
+          remapConversationIdInMemory(safeConvId, noIdRes.data.id);
           return noIdRes.data.id;
         }
         error = noIdRes.error || error;
@@ -2968,20 +3089,20 @@ async function ensureConversationInDB(conv: Conversation): Promise<string> {
         error.code === '23505' ||
         error.message?.includes('duplicate')
       ) {
-        persistedConversationIds.add(conv.id);
+        persistedConversationIds.add(safeConvId);
       } else {
         console.error('[EFA CHAT] INSERT conversations échoué:', error.message, error);
       }
-      return conv.id;
+      return safeConvId;
     } catch (err) {
       console.warn('[EFA CHAT] ensureConversationInDB warning:', err);
-      return conv.id;
+      return safeConvId;
     } finally {
-      inFlightConversationInserts.delete(conv.id);
+      inFlightConversationInserts.delete(safeConvId);
     }
   })();
 
-  inFlightConversationInserts.set(conv.id, p);
+  inFlightConversationInserts.set(safeConvId, p);
   return p;
 }
 
@@ -2990,15 +3111,27 @@ export function getOrCreateConversation(
   pharmacieId: string,
   pharmacyUserId?: string
 ): Conversation {
+  const safeClientId = isValidUuid(clientId)
+    ? clientId.trim()
+    : isSuperAdminId(clientId)
+    ? SUPER_ADMIN_UUID
+    : getOrCreateClientId();
+  const safePharmacyId = isValidUuid(pharmacieId)
+    ? pharmacieId.trim()
+    : ensureUuid(pharmacieId, `pharma::${pharmacieId || 'default'}`);
+  const safePharmacyUserId = isValidUuid(pharmacyUserId)
+    ? pharmacyUserId.trim()
+    : safePharmacyId;
+
   const existing = memoryConversations.find(
     (c) =>
-      c.client_id === clientId &&
-      (c.pharmacy_id === pharmacieId || c.pharmacie_id === pharmacieId)
+      c.client_id === safeClientId &&
+      (c.pharmacy_id === safePharmacyId || c.pharmacie_id === safePharmacyId)
   );
 
   if (existing) {
-    if (pharmacyUserId && !existing.pharmacy_user_id) {
-      existing.pharmacy_user_id = pharmacyUserId;
+    if (safePharmacyUserId && !existing.pharmacy_user_id) {
+      existing.pharmacy_user_id = safePharmacyUserId;
       notifyChange();
     }
     void ensureConversationInDB(existing);
@@ -3006,13 +3139,13 @@ export function getOrCreateConversation(
   }
 
   const now = new Date().toISOString();
-  const sharedConvId = deterministicUuidFromSeed(`${pharmacieId}::${clientId}`);
+  const sharedConvId = deterministicUuidFromSeed(`${safePharmacyId}::${safeClientId}`);
   const newConv: Conversation = {
     id: sharedConvId,
-    client_id: clientId,
-    pharmacy_id: pharmacieId,
-    pharmacie_id: pharmacieId,
-    pharmacy_user_id: pharmacyUserId || pharmacieId,
+    client_id: safeClientId,
+    pharmacy_id: safePharmacyId,
+    pharmacie_id: safePharmacyId,
+    pharmacy_user_id: safePharmacyUserId,
     last_message: '',
     last_message_at: now,
     unread_count_pharmacy: 0,
@@ -3041,14 +3174,24 @@ export async function resolveOrCreateConversation(
   pharmacieId: string,
   pharmacyUserId?: string
 ): Promise<Conversation> {
+  const safeClientId = isValidUuid(clientId)
+    ? clientId.trim()
+    : await resolveClientUuid();
+  const safePharmacyId = isValidUuid(pharmacieId)
+    ? pharmacieId.trim()
+    : ensureUuid(pharmacieId, `pharma::${pharmacieId || 'default'}`);
+  const safePharmacyUserId = isValidUuid(pharmacyUserId)
+    ? pharmacyUserId.trim()
+    : safePharmacyId;
+
   try {
     const sb = getSupabaseClient();
     if (sb) {
       let { data, error } = await sb
         .from('conversations')
         .select('*')
-        .eq('client_id', clientId)
-        .or(`pharmacy_id.eq.${pharmacieId},pharmacie_id.eq.${pharmacieId}`)
+        .eq('client_id', safeClientId)
+        .or(`pharmacy_id.eq.${safePharmacyId},pharmacie_id.eq.${safePharmacyId}`)
         .order('last_message_at', { ascending: false })
         .limit(1);
 
@@ -3056,8 +3199,8 @@ export async function resolveOrCreateConversation(
         const fb = await sb
           .from('conversations')
           .select('*')
-          .eq('client_id', clientId)
-          .eq('pharmacy_id', pharmacieId)
+          .eq('client_id', safeClientId)
+          .eq('pharmacy_id', safePharmacyId)
           .limit(1);
         data = fb.data;
         error = fb.error;
@@ -3065,12 +3208,12 @@ export async function resolveOrCreateConversation(
 
       if (!error && Array.isArray(data) && data.length > 0) {
         const row: any = data[0];
-        const pid = row.pharmacy_id || row.pharmacie_id || pharmacieId;
+        const pid = row.pharmacy_id || row.pharmacie_id || safePharmacyId;
         const dbConv: Conversation = {
           ...row,
           pharmacy_id: pid,
           pharmacie_id: row.pharmacie_id || pid,
-          pharmacy_user_id: row.pharmacy_user_id || pharmacyUserId || pid,
+          pharmacy_user_id: row.pharmacy_user_id || safePharmacyUserId || pid,
         };
         persistedConversationIds.add(dbConv.id);
         const idx = memoryConversations.findIndex((c) => c.id === dbConv.id);
@@ -3087,7 +3230,7 @@ export async function resolveOrCreateConversation(
     console.warn('[EFA CHAT] resolveOrCreateConversation lookup warning:', err);
   }
 
-  const conv = getOrCreateConversation(clientId, pharmacieId, pharmacyUserId);
+  const conv = getOrCreateConversation(safeClientId, safePharmacyId, safePharmacyUserId);
   const confirmedId = await ensureConversationInDB(conv);
   if (confirmedId && confirmedId !== conv.id) {
     const updated = memoryConversations.find((c) => c.id === confirmedId);
@@ -3098,12 +3241,20 @@ export async function resolveOrCreateConversation(
 
 export function getOrCreateSuperAdminConversation(
   pharmacieId: string,
-  adminId = 'super-admin'
+  adminId = SUPER_ADMIN_UUID
 ): Conversation {
+  const safeAdminId = isSuperAdminId(adminId)
+    ? SUPER_ADMIN_UUID
+    : ensureUuid(adminId, `admin::${adminId}`);
+  const safePharmacyId = ensureUuid(
+    pharmacieId,
+    `pharma::${pharmacieId || 'default'}`
+  );
+
   const existing = memoryConversations.find(
     (c) =>
-      (c.pharmacy_id === pharmacieId || c.pharmacie_id === pharmacieId) &&
-      (c.client_id === 'super-admin' || c.admin_id === adminId || Boolean(c.admin_id))
+      (c.pharmacy_id === safePharmacyId || c.pharmacie_id === safePharmacyId) &&
+      (isSuperAdminId(c.client_id) || isSuperAdminId(c.admin_id) || Boolean(c.admin_id))
   );
 
   if (existing) {
@@ -3113,12 +3264,12 @@ export function getOrCreateSuperAdminConversation(
 
   const now = new Date().toISOString();
   const newConv: Conversation = {
-    id: deterministicUuidFromSeed(`${pharmacieId}::super-admin`),
-    client_id: 'super-admin',
-    admin_id: adminId,
-    pharmacy_id: pharmacieId,
-    pharmacie_id: pharmacieId,
-    pharmacy_user_id: pharmacieId,
+    id: deterministicUuidFromSeed(`${safePharmacyId}::super-admin`),
+    client_id: safeAdminId,
+    admin_id: safeAdminId,
+    pharmacy_id: safePharmacyId,
+    pharmacie_id: safePharmacyId,
+    pharmacy_user_id: safePharmacyId,
     last_message: '',
     last_message_at: now,
     unread_count_pharmacy: 0,
@@ -3154,7 +3305,7 @@ export async function fetchMessages(
         .gte('created_at', cutoff24h)
         .order('created_at', { ascending: true });
 
-      if (error) {
+      if (error && !isNetworkFetchError(error)) {
         const fallback = await sb
           .from('messages')
           .select('*')
@@ -3164,7 +3315,7 @@ export async function fetchMessages(
         error = fallback.error;
       }
 
-      if (error) {
+      if (error && !isNetworkFetchError(error)) {
         const minFb = await sb
           .from('messages')
           .select('*')
@@ -3174,7 +3325,11 @@ export async function fetchMessages(
       }
 
       if (error) {
-        console.error('[EFA CHAT] fetchMessages error:', error.message, error);
+        if (isNetworkFetchError(error)) {
+          console.warn('[EFA CHAT] fetchMessages réseau indisponible:', error.message);
+        } else {
+          console.error('[EFA CHAT] fetchMessages error:', error.message, error);
+        }
       }
 
       if (!error && Array.isArray(data)) {
@@ -3189,7 +3344,7 @@ export async function fetchMessages(
                 m.sender_id === conv?.pharmacy_id ||
                 m.sender_id === conv?.pharmacy_user_id)
                 ? 'pharma'
-                : m.sender_id === 'super-admin'
+                : isSuperAdminId(m.sender_id)
                 ? 'admin'
                 : 'client');
             return {
@@ -3232,7 +3387,13 @@ export function addMessage(
     senderType?: 'client' | 'pharma' | 'admin' | 'system';
   }
 ): Message {
-  const cIdx = memoryConversations.findIndex((c) => c.id === conversationId);
+  const safeConversationId = ensureUuid(
+    conversationId,
+    `conv::${conversationId || generateUuid()}`
+  );
+  const cIdx = memoryConversations.findIndex(
+    (c) => c.id === safeConversationId || c.id === conversationId
+  );
   const conv = cIdx !== -1 ? memoryConversations[cIdx] : null;
 
   // 1. Vérification Anti-Harcèlement / Blocage
@@ -3245,49 +3406,71 @@ export function addMessage(
     }
   }
 
-  const list = (memoryMessages[conversationId] || []).filter(
+  const list = (memoryMessages[safeConversationId] || []).filter(
     (m) => !isMessageExpired(m)
   );
 
   const createdAt = new Date().toISOString();
   const expiresAt = new Date(Date.now() + MS_24_HOURS).toISOString();
 
-  const senderId =
-    mediaOptions?.senderId ||
-    (sender === 'admin'
-      ? conv?.admin_id || 'super-admin'
-      : sender === 'client'
-      ? mediaOptions?.clientId || conv?.client_id || getOrCreateClientId()
-      : mediaOptions?.pharmacyId ||
-        conv?.pharmacy_id ||
-        conv?.pharmacie_id ||
-        conv?.pharmacy_user_id ||
-        'pharma-1');
-
-  const receiverId =
-    mediaOptions?.receiverId ||
-    (sender === 'pharma'
-      ? mediaOptions?.clientId || conv?.admin_id || conv?.client_id || getOrCreateClientId()
-      : mediaOptions?.pharmacyId ||
-        conv?.pharmacy_id ||
-        conv?.pharmacie_id ||
-        conv?.pharmacy_user_id ||
-        'pharma-1');
-
-  const resolvedPharmacyId =
+  const rawPharmacyCandidate =
     mediaOptions?.pharmacyId ||
     conv?.pharmacy_id ||
     conv?.pharmacie_id ||
-    (sender === 'pharma' ? senderId : receiverId);
+    conv?.pharmacy_user_id ||
+    (sender === 'pharma' ? mediaOptions?.senderId : mediaOptions?.receiverId);
 
-  const resolvedClientId =
+  const resolvedPharmacyId = isValidUuid(rawPharmacyCandidate)
+    ? rawPharmacyCandidate.trim()
+    : ensureUuid(rawPharmacyCandidate, `pharma::${safeConversationId}`);
+
+  const rawClientCandidate =
     mediaOptions?.clientId ||
     conv?.client_id ||
-    (sender === 'client' ? senderId : receiverId);
+    conv?.admin_id ||
+    (sender === 'client' ? mediaOptions?.senderId : mediaOptions?.receiverId);
+
+  const resolvedClientId = isValidUuid(rawClientCandidate)
+    ? rawClientCandidate.trim()
+    : isSuperAdminId(rawClientCandidate) || sender === 'admin'
+    ? SUPER_ADMIN_UUID
+    : sender === 'client'
+    ? getOrCreateClientId()
+    : ensureUuid(rawClientCandidate, `client::${safeConversationId}`);
+
+  const rawSenderCandidate =
+    mediaOptions?.senderId ||
+    (sender === 'admin'
+      ? conv?.admin_id || SUPER_ADMIN_UUID
+      : sender === 'client'
+      ? resolvedClientId
+      : resolvedPharmacyId);
+
+  const senderId = isValidUuid(rawSenderCandidate)
+    ? rawSenderCandidate.trim()
+    : isSuperAdminId(rawSenderCandidate) || sender === 'admin'
+    ? SUPER_ADMIN_UUID
+    : sender === 'client'
+    ? resolvedClientId
+    : resolvedPharmacyId;
+
+  const rawReceiverCandidate =
+    mediaOptions?.receiverId ||
+    (sender === 'pharma'
+      ? resolvedClientId
+      : conv?.pharmacy_user_id || resolvedPharmacyId);
+
+  const receiverId = isValidUuid(rawReceiverCandidate)
+    ? rawReceiverCandidate.trim()
+    : isSuperAdminId(rawReceiverCandidate)
+    ? SUPER_ADMIN_UUID
+    : sender === 'pharma'
+    ? resolvedClientId
+    : resolvedPharmacyId;
 
   const newMsg: Message = {
     id: generateUuid(),
-    conversation_id: conversationId,
+    conversation_id: safeConversationId,
     pharmacy_id: resolvedPharmacyId,
     client_id: resolvedClientId,
     sender_id: senderId,
@@ -3305,7 +3488,7 @@ export function addMessage(
   };
 
   list.push(newMsg);
-  memoryMessages[conversationId] = list;
+  memoryMessages[safeConversationId] = list;
 
   // 2. Mettre à jour last_message, last_message_at et incrémenter unread count
   const summary =
@@ -3349,7 +3532,7 @@ export function addMessage(
   }
 
   // 4. Synchronisation Supabase : garantir `conversations` puis INSERT `messages`
-  //    avec conversation_id + sender_id + pharmacy_id + client_id
+  //    avec conversation_id + sender_id + pharmacy_id + client_id (100% UUID valides)
   void (async () => {
     try {
       const sb = getSupabaseClient();
@@ -3358,29 +3541,68 @@ export function addMessage(
         return;
       }
 
-      const convToEnsure: Conversation = conv || {
-        id: conversationId,
-        client_id: resolvedClientId,
-        pharmacy_id: resolvedPharmacyId,
-        pharmacie_id: resolvedPharmacyId,
-        pharmacy_user_id: resolvedPharmacyId,
-        last_message: summary,
-        last_message_at: createdAt,
-        unread_count_pharmacy: sender === 'client' ? 1 : 0,
-        unread_count_client: sender === 'pharma' ? 1 : 0,
-        created_at: createdAt,
-        updated_at: createdAt,
-      };
+      // Si client authentifié via Supabase Auth, privilégier user.id réel
+      let dbClientId = resolvedClientId;
+      let dbSenderId = newMsg.sender_id || senderId;
+      if (sender === 'client') {
+        try {
+          const { data: authData } = await sb.auth.getUser();
+          if (authData?.user?.id && isValidUuid(authData.user.id)) {
+            authenticatedClientUuid = authData.user.id.trim();
+            dbClientId = authenticatedClientUuid;
+            dbSenderId = authenticatedClientUuid;
+            if (typeof window !== 'undefined') {
+              localStorage.setItem('client_id', authenticatedClientUuid);
+              localStorage.setItem('efa_client_id', authenticatedClientUuid);
+            }
+          }
+        } catch {
+          // invité : on garde l'UUID généré via crypto.randomUUID()
+        }
+      }
 
-      const targetConvId = await ensureConversationInDB(convToEnsure);
+      const finalClientId = ensureUuid(dbClientId, `client::${safeConversationId}`);
+      const finalSenderId = ensureUuid(dbSenderId, `sender::${safeConversationId}`);
+      const finalPharmacyId = ensureUuid(resolvedPharmacyId, `pharma::${safeConversationId}`);
+      const finalReceiverId = ensureUuid(
+        newMsg.receiver_id,
+        sender === 'pharma' ? `client::${finalClientId}` : `pharma::${finalPharmacyId}`
+      );
+
+      const convToEnsure: Conversation = conv
+        ? {
+            ...conv,
+            id: safeConversationId,
+            client_id: finalClientId,
+            pharmacy_id: finalPharmacyId,
+            pharmacie_id: finalPharmacyId,
+            pharmacy_user_id: ensureUuid(conv.pharmacy_user_id || finalPharmacyId),
+          }
+        : {
+            id: safeConversationId,
+            client_id: finalClientId,
+            pharmacy_id: finalPharmacyId,
+            pharmacie_id: finalPharmacyId,
+            pharmacy_user_id: finalPharmacyId,
+            last_message: summary,
+            last_message_at: createdAt,
+            unread_count_pharmacy: sender === 'client' ? 1 : 0,
+            unread_count_client: sender === 'pharma' ? 1 : 0,
+            created_at: createdAt,
+            updated_at: createdAt,
+          };
+
+      const rawTargetConvId = await ensureConversationInDB(convToEnsure);
+      const targetConvId = ensureUuid(rawTargetConvId, `${finalPharmacyId}::${finalClientId}`);
+      const finalMsgId = ensureUuid(newMsg.id);
 
       const fullMsgRow = {
-        id: newMsg.id,
+        id: finalMsgId,
         conversation_id: targetConvId,
-        sender_id: newMsg.sender_id,
-        pharmacy_id: resolvedPharmacyId,
-        client_id: resolvedClientId,
-        receiver_id: newMsg.receiver_id,
+        sender_id: finalSenderId,
+        pharmacy_id: finalPharmacyId,
+        client_id: finalClientId,
+        receiver_id: finalReceiverId,
         sender_type: newMsg.sender_type,
         sender: newMsg.sender,
         content: newMsg.content,
@@ -3402,12 +3624,12 @@ export function addMessage(
         );
         const coreMsgRes = await sb.from('messages').insert([
           {
-            id: newMsg.id,
+            id: finalMsgId,
             conversation_id: targetConvId,
-            sender_id: newMsg.sender_id,
-            pharmacy_id: resolvedPharmacyId,
-            client_id: resolvedClientId,
-            receiver_id: newMsg.receiver_id,
+            sender_id: finalSenderId,
+            pharmacy_id: finalPharmacyId,
+            client_id: finalClientId,
+            receiver_id: finalReceiverId,
             sender: newMsg.sender,
             content: newMsg.content,
             text: newMsg.text,
@@ -3423,9 +3645,9 @@ export function addMessage(
         const res3 = await sb.from('messages').insert([
           {
             conversation_id: targetConvId,
-            sender_id: newMsg.sender_id,
-            pharmacy_id: resolvedPharmacyId,
-            client_id: resolvedClientId,
+            sender_id: finalSenderId,
+            pharmacy_id: finalPharmacyId,
+            client_id: finalClientId,
             sender: newMsg.sender,
             content: newMsg.content,
             text: newMsg.text,
@@ -3440,9 +3662,9 @@ export function addMessage(
         const res4 = await sb.from('messages').insert([
           {
             conversation_id: targetConvId,
-            sender_id: newMsg.sender_id,
-            pharmacy_id: resolvedPharmacyId,
-            client_id: resolvedClientId,
+            sender_id: finalSenderId,
+            pharmacy_id: finalPharmacyId,
+            client_id: finalClientId,
             content: newMsg.content,
           },
         ]);
@@ -3456,9 +3678,10 @@ export function addMessage(
           details: msgErr.details,
           hint: msgErr.hint,
           conversation_id: targetConvId,
-          sender_id: newMsg.sender_id,
-          pharmacy_id: resolvedPharmacyId,
-          client_id: resolvedClientId,
+          sender_id: finalSenderId,
+          pharmacy_id: finalPharmacyId,
+          client_id: finalClientId,
+          receiver_id: finalReceiverId,
         });
         notifyChatError(`Erreur envoi message (${msgErr.message})`);
       }
@@ -3533,7 +3756,7 @@ export function markConversationAsRead(
 
   try {
     const sb = getSupabaseClient();
-    if (sb) {
+    if (sb && isValidUuid(conversationId)) {
       const updateData =
         readerType === 'pharma'
           ? { unread_count_pharmacy: 0 }
@@ -3546,11 +3769,12 @@ export function markConversationAsRead(
           () => {}
         );
 
-      if (readerId) {
+      if (readerId && (isValidUuid(readerId) || isSuperAdminId(readerId))) {
+        const safeReaderId = isSuperAdminId(readerId) ? SUPER_ADMIN_UUID : readerId.trim();
         sb.from('messages')
           .update({ is_read: true })
           .eq('conversation_id', conversationId)
-          .eq('receiver_id', readerId)
+          .eq('receiver_id', safeReaderId)
           .then(
             () => {},
             () => {}
@@ -3918,7 +4142,11 @@ export async function fetchGardes(pharmacyId?: string): Promise<Garde[]> {
 
     const { data, error } = await query;
     if (error) {
-      console.error('[EFA GARDE] SELECT garde_planning error:', error.message);
+      if (isNetworkFetchError(error)) {
+        console.warn('[EFA GARDE] SELECT garde_planning réseau indisponible:', error.message);
+      } else {
+        console.error('[EFA GARDE] SELECT garde_planning error:', error.message);
+      }
       return loadGardes(pharmacyId);
     }
 
@@ -4482,6 +4710,7 @@ export async function bootstrapStoreFromSupabase(
   }
 
   const selectQueries = Promise.allSettled([
+    resolveClientUuid(),
     fetchApprovedPharmacies(),
     fetchGardes(),
     fetchPendingPharmacies(),

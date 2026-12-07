@@ -17,6 +17,8 @@ import {
   fetchMessages,
   fetchClients,
   getOrCreateClientId,
+  resolveClientUuid,
+  isValidUuid,
   canPharmacyUseChat,
   refreshChatAndGardes,
   subscribeChatError,
@@ -170,8 +172,8 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
   const pharmacy = pharmacies.find((p) => p.id === pharmacieId) || pharmacies[0];
   const canClientChat = canPharmacyUseChat(pharmacy);
 
-  // Persistent client ID (clients.id)
-  const [clientId] = useState(() => getOrCreateClientId());
+  // Persistent client ID (auth.users.id si connecté, sinon UUID v4 invité)
+  const [clientId, setClientId] = useState<string>(() => getOrCreateClientId());
 
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -224,10 +226,17 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
   const pharmaciesRef = useRef(pharmacies);
   pharmaciesRef.current = pharmacies;
 
-  // Auto clean 24H execution on mount + écouter les erreurs éventuelles d'INSERT chat
+  // Auto clean 24H execution on mount + résoudre UUID réel (auth.users.id) + écouter erreurs INSERT chat
   useEffect(() => {
     cleanExpiredMessages();
     fetchClients().catch(() => {});
+    resolveClientUuid()
+      .then((uid) => {
+        if (isValidUuid(uid)) {
+          setClientId((prev) => (prev === uid ? prev : uid));
+        }
+      })
+      .catch(() => {});
     return subscribeChatError((errMsg) => {
       showToast(errMsg);
     });
@@ -436,7 +445,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
       addMessage(conversation.id, 'client', text, {
         type: 'text',
         senderId: clientId,
-        receiverId: conversation.pharmacy_user_id || pharmacy?.id || 'pharma-1',
+        receiverId: conversation.pharmacy_user_id || pharmacy?.id,
         pharmacyId: pharmacy?.id,
         clientId,
       });
@@ -536,7 +545,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
             media_url: audioUrl,
             audio_duration: duration,
             senderId: clientId,
-            receiverId: conversation.pharmacy_user_id || pharmacy?.id || 'pharma-1',
+            receiverId: conversation.pharmacy_user_id || pharmacy?.id,
             pharmacyId: pharmacy?.id,
             clientId,
           });
@@ -649,7 +658,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
         type: 'image',
         media_url: imageUrl,
         senderId: clientId,
-        receiverId: conversation.pharmacy_user_id || pharmacy?.id || 'pharma-1',
+        receiverId: conversation.pharmacy_user_id || pharmacy?.id,
         pharmacyId: pharmacy?.id,
         clientId,
       });
@@ -714,7 +723,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
           addMessage(conversation.id, 'client', text, {
             type: 'text',
             senderId: clientId,
-            receiverId: conversation.pharmacy_user_id || pharmacy?.id || 'pharma-1',
+            receiverId: conversation.pharmacy_user_id || pharmacy?.id,
             pharmacyId: pharmacy?.id,
             clientId,
           });

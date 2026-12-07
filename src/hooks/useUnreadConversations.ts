@@ -13,7 +13,7 @@ export function useUnreadConversations(
 ) {
   const isPharma =
     role === 'pharma' || role === 'pharma_active' || role === 'pharma_pending';
-  const currentUid = isPharma ? activePharmaId || 'pharma-1' : getOrCreateClientId();
+  const currentUid = isPharma ? activePharmaId || '' : getOrCreateClientId();
 
   const [unreadCount, setUnreadCount] = useState<number>(() => {
     return getUnreadConversationsCount(
@@ -73,7 +73,7 @@ export function useUnreadConversations(
           const targetUid = currentUidRef.current;
           const isTargetReceiver =
             receiverId === targetUid ||
-            (isPharmaRef.current && sender === 'client' && (receiverId === activePharmaIdRef.current || receiverId === 'pharma-1')) ||
+            (isPharmaRef.current && sender === 'client' && receiverId === activePharmaIdRef.current) ||
             (!isPharmaRef.current && sender === 'pharma');
 
           if (isTargetReceiver) {

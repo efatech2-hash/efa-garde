@@ -4,9 +4,9 @@ import {
   loadPharmacies,
   updatePharmacySuperAdmin,
   registerUserInDB,
+  getSupabaseClient,
 } from '../services/store';
 import { setSession } from '../lib/auth';
-import { supabase } from '../lib/supabase';
 import { checkRateLimit, sanitizeInput } from '../utils/security';
 import { Logo } from '../components/Logo';
 import { RegisterPharmacyModal } from '../components/RegisterPharmacyModal';
@@ -117,9 +117,16 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
         (p) => p.email_pro?.toLowerCase() === cleanEmail.toLowerCase()
       ) || pharmacies[0];
 
+      const sb = getSupabaseClient();
+      if (!sb) {
+        setErrorMsg('Connexion Supabase non configurée dans cet environnement.');
+        setLoading(false);
+        return;
+      }
+
       // 1. Tentative de connexion directe avec Supabase Auth
       const { data: signInData, error: signInError } =
-        await supabase.auth.signInWithPassword({
+        await sb.auth.signInWithPassword({
           email: cleanEmail,
           password: cleanPassword,
         });
@@ -132,7 +139,7 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
 
         // Fetch subscription_end_at depuis DB au login
         try {
-          const { data: dbPharma } = await supabase
+          const { data: dbPharma } = await sb
             .from('pharmacies')
             .select('*')
             .eq('id', assignedPharma.id)
@@ -177,7 +184,7 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
       // 2. Si non inscrit dans Supabase auth, tentative de création
       const redirectUrl = `${window.location.origin}/pharma/dashboard?first=true`;
       const { data: signUpData, error: signUpError } =
-        await supabase.auth.signUp({
+        await sb.auth.signUp({
           email: cleanEmail,
           password: cleanPassword,
           options: {
@@ -236,14 +243,17 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
   const handleInstantConfirmDemo = async () => {
     // Fetch subscription_end_at depuis DB au login
     try {
-      const { data: dbPharma } = await supabase
-        .from('pharmacies')
-        .select('*')
-        .eq('id', selectedPharma.id)
-        .maybeSingle();
+      const sb = getSupabaseClient();
+      if (sb) {
+        const { data: dbPharma } = await sb
+          .from('pharmacies')
+          .select('*')
+          .eq('id', selectedPharma.id)
+          .maybeSingle();
 
-      if (dbPharma) {
-        updatePharmacySuperAdmin(dbPharma.id, dbPharma as Pharmacie);
+        if (dbPharma) {
+          updatePharmacySuperAdmin(dbPharma.id, dbPharma as Pharmacie);
+        }
       }
     } catch (dbErr) {
       console.warn('DB fetch at login fallback:', dbErr);

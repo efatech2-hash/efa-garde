@@ -18,6 +18,7 @@ import {
   getOrCreateSuperAdminConversation,
   fetchClients,
   getClientDisplayName,
+  isSuperAdminId,
   refreshChatAndGardes,
   subscribeChatError,
 } from '../services/store';
@@ -300,7 +301,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
           const hasUnresolvedClient = serverConvs.some(
             (c) =>
               c.client_id &&
-              c.client_id !== 'super-admin' &&
+              !isSuperAdminId(c.client_id) &&
               !c.admin_id &&
               getClientDisplayName(c.client_id) === c.client_id
           );
@@ -450,7 +451,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
     try {
       addMessage(selectedConv.id, 'pharma', text, {
         type: 'text',
-        senderId: currentPharma?.id || 'pharma-1',
+        senderId: currentPharma?.id,
         receiverId: selectedConv.admin_id || selectedConv.client_id,
         pharmacyId: currentPharma?.id,
         clientId: selectedConv.admin_id || selectedConv.client_id,
@@ -725,7 +726,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
               conversations.map((c) => {
                 const isSelected = selectedConv?.id === c.id;
                 const isAdminConv =
-                  c.client_id === 'super-admin' || Boolean(c.admin_id);
+                  isSuperAdminId(c.client_id) || Boolean(c.admin_id);
                 const formattedTime = c.updated_at
                   ? new Date(c.updated_at).toLocaleTimeString('fr-FR', {
                       hour: '2-digit',
@@ -797,7 +798,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
                   </div>
                   <div className="flex flex-col min-w-0 max-w-[60vw] sm:max-w-none justify-center overflow-hidden">
                     <h3 className="text-sm sm:text-base font-extrabold text-white truncate max-w-[60vw] sm:max-w-none">
-                      {selectedConv.client_id === 'super-admin' || selectedConv.admin_id
+                      {isSuperAdminId(selectedConv.client_id) || selectedConv.admin_id
                         ? '👑 Super Admin EFA Garde'
                         : getClientDisplayName(selectedConv.client_id)}
                     </h3>

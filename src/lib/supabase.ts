@@ -31,18 +31,48 @@ function resolveSupabaseConfig(): { url: string; anonKey: string } {
   return { url, anonKey };
 }
 
+export function isValidSupabaseCredentials(url?: string | null, key?: string | null): boolean {
+  const cleanUrl = (url || '').trim();
+  const cleanKey = (key || '').trim();
+  if (!cleanUrl || !cleanKey) return false;
+  if (!/^https?:\/\/.+/i.test(cleanUrl)) return false;
+  const lowerUrl = cleanUrl.toLowerCase();
+  const lowerKey = cleanKey.toLowerCase();
+  if (
+    lowerUrl.includes('placeholder.supabase.co') ||
+    lowerUrl.includes('your-project.supabase.co') ||
+    lowerKey.includes('placeholder-anon-key') ||
+    lowerKey.includes('your-supabase-anon-key')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function isNetworkFetchError(err: unknown): boolean {
+  if (!err) return false;
+  const msg = String(
+    typeof err === 'string'
+      ? err
+      : (err as any)?.message || (err as any)?.details || err
+  ).toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('load failed') ||
+    msg.includes('err_network') ||
+    msg.includes('abort')
+  );
+}
+
 const { url: supabaseUrl, anonKey: supabaseKey } = resolveSupabaseConfig();
 
-export const isSupabaseConfigured = Boolean(
-  supabaseUrl &&
-  supabaseKey &&
-  !supabaseUrl.includes('placeholder.supabase.co') &&
-  !supabaseKey.includes('placeholder-anon-key')
-);
+export const isSupabaseConfigured = isValidSupabaseCredentials(supabaseUrl, supabaseKey);
 
 if (!isSupabaseConfigured) {
   console.warn(
-    '[EFA GARDE SUPABASE] Variables VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY manquantes dans l\'environnement. Configuration de secours active.'
+    '[EFA GARDE SUPABASE] Variables VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY manquantes dans l\'environnement. Mode autonome hors-ligne actif.'
   );
 }
 

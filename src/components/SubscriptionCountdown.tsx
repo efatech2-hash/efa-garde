@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Pharmacie } from '../types';
-import { supabase } from '../lib/supabase';
-import { subscribeToStore, loadPharmacies } from '../services/store';
+import { subscribeToStore, loadPharmacies, getSupabaseClient } from '../services/store';
 import {
   Clock,
   Star,
@@ -40,9 +39,11 @@ export const SubscriptionCountdown: React.FC<SubscriptionCountdownProps> = ({
   // 2. Fetch direct Supabase au montage (Source unique DB)
   useEffect(() => {
     if (!pharmacie?.id) return;
+    const sb = getSupabaseClient();
+    if (!sb) return;
     const loadFresh = async () => {
       try {
-        const { data, error } = await supabase
+        const { data, error } = await sb
           .from('pharmacies')
           .select('*')
           .eq('id', pharmacie.id)
@@ -63,25 +64,28 @@ export const SubscriptionCountdown: React.FC<SubscriptionCountdownProps> = ({
   useEffect(() => {
     if (!currentPharma?.id) return;
 
-    const channel = supabase
-      .channel('pharmacie-' + currentPharma.id)
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'pharmacies',
-          filter: `id=eq.${currentPharma.id}`,
-        },
-        (payload) => {
-          if (payload.new) {
-            const updated = payload.new as Pharmacie;
-            setCurrentPharma(updated);
-            onUpdate?.(updated);
-          }
-        }
-      )
-      .subscribe();
+    const sb = getSupabaseClient();
+    const channel = sb
+      ? sb
+          .channel('pharmacie-' + currentPharma.id)
+          .on(
+            'postgres_changes',
+            {
+              event: 'UPDATE',
+              schema: 'public',
+              table: 'pharmacies',
+              filter: `id=eq.${currentPharma.id}`,
+            },
+            (payload) => {
+              if (payload.new) {
+                const updated = payload.new as Pharmacie;
+                setCurrentPharma(updated);
+                onUpdate?.(updated);
+              }
+            }
+          )
+          .subscribe()
+      : null;
 
     // Également écouteur de synchronisation intra-onglets / local
     const unsub = subscribeToStore(() => {
@@ -93,7 +97,9 @@ export const SubscriptionCountdown: React.FC<SubscriptionCountdownProps> = ({
     });
 
     return () => {
-      supabase.removeChannel(channel);
+      if (sb && channel) {
+        sb.removeChannel(channel);
+      }
       unsub();
     };
   }, [currentPharma?.id]);

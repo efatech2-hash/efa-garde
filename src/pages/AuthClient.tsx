@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { setSession } from '../lib/auth';
-import { registerClientInDB } from '../services/store';
+import { registerClientInDB, isValidUuid } from '../services/store';
 import { CheckCircle, Mail, MessageCircle, User } from 'lucide-react';
 import { Logo } from '../components/Logo';
 
@@ -69,10 +69,12 @@ export const AuthClient: React.FC<AuthClientProps> = ({ onSuccess, onBackToRoles
       }, 700);
     } catch (err) {
       console.warn('Erreur inscription client:', err);
-      const fallbackId =
+      const rawStoredId =
         localStorage.getItem('client_id') ||
-        localStorage.getItem('efa_client_id') ||
-        crypto.randomUUID();
+        localStorage.getItem('efa_client_id');
+      const fallbackId = isValidUuid(rawStoredId)
+        ? rawStoredId.trim()
+        : crypto.randomUUID();
       localStorage.setItem('client_id', fallbackId);
       localStorage.setItem('efa_client_id', fallbackId);
       localStorage.setItem('efa_client_nom', cleanNom);
