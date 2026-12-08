@@ -10,6 +10,7 @@ import {
   isPharmacyCurrentlyOnDuty,
   loadConversations,
   getPharmacyStats,
+  fetchPharmacyStats,
   PharmacyStatsSummary,
   subscribeToStore,
   fetchPharmacyById,
@@ -80,6 +81,7 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
     setActiveDebugId(newId);
     localStorage.setItem('efa_active_pharma_id', newId);
     localStorage.setItem('pharma_id', newId);
+    fetchPharmacyStats(newId).catch(() => {});
     setStats(getPharmacyStats(newId));
   };
 
@@ -218,7 +220,10 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
   // Reload gardes depuis Supabase `garde_planning` & conversations for current pharmacy ONLY
   const refreshPharmaData = async () => {
     if (!currentPharma) return;
-    const gList = await fetchGardes(currentPharma.id);
+    const [gList] = await Promise.all([
+      fetchGardes(currentPharma.id),
+      fetchPharmacyStats(currentPharma.id),
+    ]);
     setGardes(gList);
     const cList = loadConversations(currentPharma.id);
     setConversationsCount(cList.length);
@@ -235,6 +240,8 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
     if (!currentPharma?.id) return;
     const unsub = subscribeToStore(() => {
       setGardes(loadGardes(currentPharma.id));
+      setStats(getPharmacyStats(currentPharma.id));
+      setConversationsCount(loadConversations(currentPharma.id).length);
     });
     return () => unsub();
   }, [currentPharma?.id]);

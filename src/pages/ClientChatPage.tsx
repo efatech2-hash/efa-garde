@@ -24,6 +24,7 @@ import {
   subscribeChatError,
   isOwnPharmacy,
   isSelfChatAttempt,
+  recordClientContact,
 } from '../services/store';
 import { playNotificationSound } from '../services/sound';
 import { compressChatImage } from '../utils/imageCompressor';
@@ -946,6 +947,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
           {!isSelfPharma && Boolean(pharmacy?.is_garde ?? pharmacy?.is_online) && (
             <a
               href={`tel:${pharmacy.tel}`}
+              onClick={() => recordClientContact(pharmacy.id, 'appel', { clientId, conversationId: conversation?.id })}
               className="p-1.5 sm:px-3 sm:py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center gap-1.5 text-xs font-semibold border border-white/20 transition-all cursor-pointer"
               title="Appeler l'officine"
             >

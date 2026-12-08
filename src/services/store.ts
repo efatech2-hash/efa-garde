@@ -10,6 +10,8 @@ import {
   Pub,
   PubPosition,
   PharmacyDailyStat,
+  PharmacyStatEvent,
+  PharmacyStatType,
   Signalement,
   Client,
   Abonnement,
@@ -43,6 +45,8 @@ let memorySignalements: Signalement[] = [];
 let memoryGardes: Garde[] = [];
 let memoryPubs: Pub[] = [];
 let memoryStats: PharmacyDailyStat[] = [];
+let memoryStatEvents: PharmacyStatEvent[] = [];
+const recordedChatContactKeys = new Set<string>();
 const memoryValidatedCodes: Record<string, any> = {};
 const memoryItineraryClicks: Record<
   string,
@@ -3356,6 +3360,15 @@ export function getOrCreateConversation(
   // INSERT direct dans public.conversations
   void ensureConversationInDB(newConv);
 
+  if (!isSuperAdminId(safeClientId)) {
+    try {
+      recordClientContact(safePharmacyId, 'chat', {
+        clientId: safeClientId,
+        conversationId: sharedConvId,
+      });
+    } catch {}
+  }
+
   notifyChange();
   return newConv;
 }
@@ -3711,6 +3724,11 @@ export function addMessage(
     expires_at: expiresAt,
   };
 
+  const todayForStat = createdAt.slice(0, 10);
+  const hadClientMsgToday = list.some(
+    (m) => m.sender === 'client' && (m.created_at || '').slice(0, 10) === todayForStat
+  );
+
   list.push(newMsg);
   memoryMessages[safeConversationId] = list;
 
@@ -3730,15 +3748,25 @@ export function addMessage(
     if (sender === 'client' || sender === 'admin') {
       memoryConversations[cIdx].unread_count_pharmacy =
         (memoryConversations[cIdx].unread_count_pharmacy || 0) + 1;
-      if (sender === 'client' && memoryConversations[cIdx].pharmacy_id) {
-        try {
-          recordClientContact(memoryConversations[cIdx].pharmacy_id);
-        } catch {}
-      }
     } else {
       memoryConversations[cIdx].unread_count_client =
         (memoryConversations[cIdx].unread_count_client || 0) + 1;
     }
+  }
+
+  if (
+    sender === 'client' &&
+    !isSuperAdminId(resolvedClientId) &&
+    !conv?.admin_id &&
+    resolvedPharmacyId &&
+    !hadClientMsgToday
+  ) {
+    try {
+      recordClientContact(resolvedPharmacyId, 'chat', {
+        clientId: resolvedClientId,
+        conversationId: safeConversationId,
+      });
+    } catch {}
   }
 
   // 3. Diffuser sur BroadcastChannel pour son & vibreur instantanés
@@ -4821,6 +4849,21 @@ export async function deletePublicite(
   }
 }
 
+function rebuildMemoryStatsFromEvents(): void {
+  const dailyMap = new Map<string, number>();
+  for (const ev of memoryStatEvents) {
+    if (!ev.pharmacy_id || !ev.date) continue;
+    const key = `${ev.pharmacy_id}::${ev.date}`;
+    dailyMap.set(key, (dailyMap.get(key) || 0) + 1);
+  }
+  const rebuilt: PharmacyDailyStat[] = [];
+  dailyMap.forEach((client_count, key) => {
+    const [pharmacie_id, date] = key.split('::');
+    rebuilt.push({ pharmacie_id, date, client_count });
+  });
+  memoryStats = rebuilt;
+}
+
 export function loadAllDailyStats(): PharmacyDailyStat[] {
   return memoryStats;
 }
@@ -4830,24 +4873,111 @@ export function saveAllDailyStats(stats: PharmacyDailyStat[]): void {
   notifyChange();
 }
 
-export function recordClientContact(pharmacieId: string): number {
-  if (!pharmacieId) return 0;
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const targetIndex = memoryStats.findIndex(
-    (s) => s.pharmacie_id === pharmacieId && s.date === todayStr
-  );
+export async function fetchPharmacyStats(
+  pharmacieId?: string
+): Promise<PharmacyStatEvent[]> {
+  try {
+    const sb = getSupabaseClient();
+    if (sb) {
+      let query = sb
+        .from('pharmacy_stats')
+        .select('id, pharmacy_id, client_id, conversation_id, type, date, created_at')
+        .order('created_at', { ascending: false });
 
-  let newCount = 1;
-  if (targetIndex >= 0) {
-    memoryStats[targetIndex].client_count += 1;
-    newCount = memoryStats[targetIndex].client_count;
-  } else {
-    memoryStats.push({
-      pharmacie_id: pharmacieId,
-      date: todayStr,
-      client_count: 1,
-    });
+      if (pharmacieId && pharmacieId !== 'global') {
+        query = query.eq('pharmacy_id', pharmacieId);
+      }
+
+      const { data, error } = await query;
+      if (!error && Array.isArray(data)) {
+        const fetched = (data as any[]).map((row) => ({
+          id: row.id ? String(row.id) : undefined,
+          pharmacy_id: String(row.pharmacy_id || ''),
+          client_id: row.client_id || null,
+          conversation_id: row.conversation_id || null,
+          type: (row.type === 'appel' ? 'appel' : 'chat') as PharmacyStatType,
+          date: String(row.date || (row.created_at ? String(row.created_at).slice(0, 10) : new Date().toISOString().slice(0, 10))),
+          created_at: String(row.created_at || new Date().toISOString()),
+        })) as PharmacyStatEvent[];
+
+        const fetchedIds = new Set(fetched.map((r) => r.id).filter(Boolean));
+        const keptLocal = memoryStatEvents.filter((e) => {
+          if (pharmacieId && pharmacieId !== 'global' && e.pharmacy_id !== pharmacieId) {
+            return true;
+          }
+          return e.id && !fetchedIds.has(e.id) && !pharmacieId;
+        });
+
+        if (pharmacieId && pharmacieId !== 'global') {
+          memoryStatEvents = [
+            ...memoryStatEvents.filter((e) => e.pharmacy_id !== pharmacieId),
+            ...fetched,
+          ];
+        } else {
+          memoryStatEvents = [...fetched, ...keptLocal];
+        }
+        rebuildMemoryStatsFromEvents();
+        notifyChange();
+        return fetched;
+      }
+      if (error && !isNetworkFetchError(error)) {
+        console.warn('[EFA STATS] SELECT pharmacy_stats:', error.message);
+      }
+    }
+  } catch (err) {
+    console.warn('[EFA STATS] fetchPharmacyStats warning:', err);
   }
+  return pharmacieId && pharmacieId !== 'global'
+    ? memoryStatEvents.filter((e) => e.pharmacy_id === pharmacieId)
+    : memoryStatEvents;
+}
+
+export function recordClientContact(
+  pharmacieId: string,
+  type: PharmacyStatType = 'chat',
+  options?: { clientId?: string; conversationId?: string }
+): number {
+  const cleanPharmaId = (pharmacieId || '').trim();
+  if (!cleanPharmaId) return 0;
+
+  if (
+    isSuperAdminId(options?.clientId) ||
+    isOwnPharmacy(undefined, cleanPharmaId) ||
+    isSelfChatAttempt(options?.clientId, cleanPharmaId, undefined, 'client')
+  ) {
+    return 0;
+  }
+
+  const nowIso = new Date().toISOString();
+  const todayStr = nowIso.slice(0, 10);
+
+  if (type === 'chat') {
+    const dedupeKey = `${cleanPharmaId}::${options?.conversationId || options?.clientId || 'chat'}::${todayStr}`;
+    if (recordedChatContactKeys.has(dedupeKey)) {
+      const existingDaily = memoryStats.find(
+        (s) => s.pharmacie_id === cleanPharmaId && s.date === todayStr
+      );
+      return existingDaily?.client_count || 0;
+    }
+    recordedChatContactKeys.add(dedupeKey);
+  }
+
+  const eventId = generateUuid();
+  memoryStatEvents.unshift({
+    id: eventId,
+    pharmacy_id: cleanPharmaId,
+    client_id: options?.clientId || null,
+    conversation_id: options?.conversationId || null,
+    type,
+    date: todayStr,
+    created_at: nowIso,
+  });
+  rebuildMemoryStatsFromEvents();
+
+  const updatedDaily = memoryStats.find(
+    (s) => s.pharmacie_id === cleanPharmaId && s.date === todayStr
+  );
+  const newCount = updatedDaily?.client_count || 1;
 
   notifyChange();
 
@@ -4855,16 +4985,22 @@ export function recordClientContact(pharmacieId: string): number {
     const client = getSupabaseClient();
     if (client) {
       Promise.resolve(
-        client.from('stats').upsert(
+        client.from('pharmacy_stats').insert([
           {
-            pharmacie_id: pharmacieId,
+            id: eventId,
+            pharmacy_id: cleanPharmaId,
+            client_id: options?.clientId || null,
+            conversation_id: options?.conversationId || null,
+            type,
             date: todayStr,
-            client_count: newCount,
           },
-          { onConflict: 'pharmacie_id,date' }
-        )
+        ])
       )
-        .then(() => {})
+        .then(({ error }) => {
+          if (error && !isNetworkFetchError(error)) {
+            console.warn('[EFA STATS] INSERT pharmacy_stats:', error.message);
+          }
+        })
         .catch(() => {});
     }
   } catch {}
@@ -4874,8 +5010,12 @@ export function recordClientContact(pharmacieId: string): number {
 
 export interface PharmacyStatsSummary {
   pharmacie_id: string;
+  todayCount: number;
   totalThisWeek: number;
   totalThisMonth: number;
+  totalAllTime: number;
+  chatCount: number;
+  callCount: number;
   conversationsHandled: number;
   dailyStats7Days: { date: string; label: string; count: number }[];
   dailyStats30Days: { date: string; label: string; count: number }[];
@@ -4883,11 +5023,24 @@ export interface PharmacyStatsSummary {
 
 export function getPharmacyStats(pharmacieId: string): PharmacyStatsSummary {
   const now = new Date();
-  const pharmaStats = memoryStats.filter((s) => s.pharmacie_id === pharmacieId);
+  const isGlobal = !pharmacieId || pharmacieId === 'global';
+  const relevantEvents = isGlobal
+    ? memoryStatEvents
+    : memoryStatEvents.filter((e) => e.pharmacy_id === pharmacieId);
+
   const statsMap = new Map<string, number>();
-  pharmaStats.forEach((s) => {
-    statsMap.set(s.date, (statsMap.get(s.date) || 0) + s.client_count);
-  });
+  let chatCount = 0;
+  let callCount = 0;
+  for (const ev of relevantEvents) {
+    if (!ev.date) continue;
+    statsMap.set(ev.date, (statsMap.get(ev.date) || 0) + 1);
+    if (ev.type === 'appel') callCount += 1;
+    else chatCount += 1;
+  }
+
+  const todayStr = now.toISOString().slice(0, 10);
+  const todayCount = statsMap.get(todayStr) || 0;
+  const totalAllTime = relevantEvents.length;
 
   const dailyStats7Days: { date: string; label: string; count: number }[] = [];
   const dayLabels = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
@@ -4919,11 +5072,17 @@ export function getPharmacyStats(pharmacieId: string): PharmacyStatsSummary {
     totalThisMonth += count;
   }
 
-  const conversations = loadConversations(pharmacieId);
+  const conversations = isGlobal
+    ? loadConversations()
+    : loadConversations(pharmacieId);
   return {
     pharmacie_id: pharmacieId,
+    todayCount,
     totalThisWeek,
     totalThisMonth,
+    totalAllTime,
+    chatCount,
+    callCount,
     conversationsHandled: conversations.length,
     dailyStats7Days,
     dailyStats30Days,
@@ -5187,6 +5346,13 @@ export function initSupabaseRealtime(): void {
         () => {
           fetchPublicites().catch(() => {});
         }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'pharmacy_stats' },
+        () => {
+          fetchPharmacyStats().catch(() => {});
+        }
       );
 
     channel.subscribe((status, err) => {
@@ -5251,6 +5417,7 @@ export async function bootstrapStoreFromSupabase(
     fetchClientsCount(),
     fetchConversations(),
     fetchPublicites(),
+    fetchPharmacyStats(),
   ]);
 
   let timeoutId: ReturnType<typeof setTimeout> | undefined;

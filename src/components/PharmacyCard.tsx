@@ -161,7 +161,7 @@ export const PharmacyCard: React.FC<PharmacyCardProps> = ({
         {canCall && (
           <a
             href={`tel:${pharmacy.tel}`}
-            onClick={() => recordClientContact(pharmacy.id)}
+            onClick={() => recordClientContact(pharmacy.id, 'appel')}
             className="min-h-[48px] flex items-center justify-center gap-2 px-3 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 hover:text-emerald-200 border border-slate-700 font-bold text-sm transition-all shadow active:scale-95"
           >
             <Phone className="w-4 h-4 text-emerald-400" />
@@ -211,7 +211,6 @@ export const PharmacyCard: React.FC<PharmacyCardProps> = ({
           <button
             onClick={() => {
               if (isOwnPharmacy(pharmacy, pharmacy.id)) return;
-              recordClientContact(pharmacy.id);
               onOpenChat(pharmacy.id);
             }}
             className="min-h-[48px] flex items-center justify-center gap-2 px-3 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm transition-all shadow-lg shadow-emerald-600/30 active:scale-95 cursor-pointer"

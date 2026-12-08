@@ -2,10 +2,10 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Pharmacie } from '../types';
 import {
   getPharmacyStats,
-  recordClientContact,
+  fetchPharmacyStats,
+  fetchConversations,
   subscribeToStore,
   PharmacyStatsSummary,
-  loadPharmacies,
 } from '../services/store';
 import { getSession } from '../lib/auth';
 import { PharmaLayout } from '../components/PharmaLayout';
@@ -18,10 +18,8 @@ import {
   MessageSquare,
   TrendingUp,
   ArrowLeft,
-  RefreshCw,
-  Sparkles,
-  CheckCircle,
-  PlusCircle,
+  Clock,
+  Activity,
 } from 'lucide-react';
 
 interface PharmaStatsPageProps {
@@ -60,17 +58,20 @@ export const PharmaStatsPage: React.FC<PharmaStatsPageProps> = ({
   const [stats, setStats] = useState<PharmacyStatsSummary>(() =>
     getPharmacyStats(displayPharmaId)
   );
-  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const chartInstanceRef = useRef<Chart | null>(null);
 
-  // Reload stats whenever store changes or pharmacy changes
+  // Charger les vraies statistiques depuis Supabase et écouter les mises à jour en direct
   useEffect(() => {
     const update = () => {
       setStats(getPharmacyStats(displayPharmaId));
     };
     update();
+    fetchPharmacyStats(displayPharmaId).catch(() => {});
+    fetchConversations(
+      displayPharmaId === 'global' ? undefined : displayPharmaId
+    ).catch(() => {});
     const unsub = subscribeToStore(update);
     return () => unsub();
   }, [displayPharmaId]);
@@ -168,12 +169,6 @@ export const PharmaStatsPage: React.FC<PharmaStatsPageProps> = ({
     };
   }, [stats, period]);
 
-  const handleSimulateContact = () => {
-    recordClientContact(displayPharmaId);
-    setFeedbackMsg('+1 contact client enregistré en direct !');
-    setTimeout(() => setFeedbackMsg(null), 3000);
-  };
-
   return (
     <PharmaLayout
       role={session?.role}
@@ -231,27 +226,38 @@ export const PharmaStatsPage: React.FC<PharmaStatsPageProps> = ({
               </h1>
             </div>
           </div>
-
-          <button
-            onClick={handleSimulateContact}
-            className="flex items-center gap-2 px-3 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 hover:text-white border border-blue-500/40 text-xs font-bold transition-all cursor-pointer shadow-sm active:scale-95"
-            title="Tester l'incrémentation en direct"
-          >
-            <PlusCircle className="w-4 h-4 text-blue-400" />
-            <span>Tester +1 Contact Patient</span>
-          </button>
         </div>
 
-        {feedbackMsg && (
-          <div className="p-3 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-2 animate-in fade-in">
-            <CheckCircle className="w-4 h-4" />
-            <span>{feedbackMsg}</span>
-          </div>
-        )}
+        {/* 4 CARDS RÉELLES EN HAUT: Aujourd'hui / Cette semaine / Ce mois / Total */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* Card 1: Aujourd'hui */}
+          <div className="bg-white text-slate-900 border border-slate-200/90 rounded-3xl p-5 sm:p-6 shadow-lg flex flex-col justify-between relative overflow-hidden group hover:shadow-xl transition-shadow">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                <Clock className="w-4 h-4 text-[#0A3D8F]" />
+                Aujourd&apos;hui
+              </span>
+              <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+                En direct
+              </span>
+            </div>
 
-        {/* 2 CARDS EN HAUT: "Cette semaine: X clients" / "Ce mois: Y clients" */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {/* Card 1: Cette semaine */}
+            <div className="my-3">
+              <div className="text-4xl sm:text-5xl font-black text-[#0A3D8F] tracking-tight">
+                {stats.todayCount}
+              </div>
+              <div className="text-sm font-bold text-slate-700 mt-1">
+                Clients aujourd&apos;hui
+              </div>
+            </div>
+
+            <div className="text-xs text-slate-500 pt-2 border-t border-slate-100 flex items-center justify-between">
+              <span>Chat & appels du jour</span>
+              <span className="font-semibold text-slate-700">24h</span>
+            </div>
+          </div>
+
+          {/* Card 2: Cette semaine */}
           <div className="bg-white text-slate-900 border border-slate-200/90 rounded-3xl p-5 sm:p-6 shadow-lg flex flex-col justify-between relative overflow-hidden group hover:shadow-xl transition-shadow">
             <div className="flex items-center justify-between">
               <span className="text-xs font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
@@ -260,7 +266,7 @@ export const PharmaStatsPage: React.FC<PharmaStatsPageProps> = ({
               </span>
               <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full flex items-center gap-1">
                 <TrendingUp className="w-3 h-3" />
-                7 derniers jours
+                7 jours
               </span>
             </div>
 
@@ -269,17 +275,17 @@ export const PharmaStatsPage: React.FC<PharmaStatsPageProps> = ({
                 {stats.totalThisWeek}
               </div>
               <div className="text-sm font-bold text-slate-700 mt-1">
-                Clients ayant contacté l'officine
+                Clients cette semaine
               </div>
             </div>
 
             <div className="text-xs text-slate-500 pt-2 border-t border-slate-100 flex items-center justify-between">
               <span>Clics chat & appels</span>
-              <span className="font-semibold text-slate-700">Moyenne : {(stats.totalThisWeek / 7).toFixed(1)}/jour</span>
+              <span className="font-semibold text-slate-700">Moy. {(stats.totalThisWeek / 7).toFixed(1)}/j</span>
             </div>
           </div>
 
-          {/* Card 2: Ce mois */}
+          {/* Card 3: Ce mois */}
           <div className="bg-white text-slate-900 border border-slate-200/90 rounded-3xl p-5 sm:p-6 shadow-lg flex flex-col justify-between relative overflow-hidden group hover:shadow-xl transition-shadow">
             <div className="flex items-center justify-between">
               <span className="text-xs font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
@@ -288,7 +294,7 @@ export const PharmaStatsPage: React.FC<PharmaStatsPageProps> = ({
               </span>
               <span className="text-[11px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-full flex items-center gap-1">
                 <TrendingUp className="w-3 h-3" />
-                30 derniers jours
+                30 jours
               </span>
             </div>
 
@@ -297,13 +303,40 @@ export const PharmaStatsPage: React.FC<PharmaStatsPageProps> = ({
                 {stats.totalThisMonth}
               </div>
               <div className="text-sm font-bold text-slate-700 mt-1">
-                Clients au total ce mois
+                Clients ce mois
               </div>
             </div>
 
             <div className="text-xs text-slate-500 pt-2 border-t border-slate-100 flex items-center justify-between">
-              <span>Fréquentation cumulée</span>
-              <span className="font-semibold text-slate-700">Moyenne : {(stats.totalThisMonth / 30).toFixed(1)}/jour</span>
+              <span>Fréquentation 30j</span>
+              <span className="font-semibold text-slate-700">Moy. {(stats.totalThisMonth / 30).toFixed(1)}/j</span>
+            </div>
+          </div>
+
+          {/* Card 4: Total */}
+          <div className="bg-white text-slate-900 border border-slate-200/90 rounded-3xl p-5 sm:p-6 shadow-lg flex flex-col justify-between relative overflow-hidden group hover:shadow-xl transition-shadow">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                <Activity className="w-4 h-4 text-[#0A3D8F]" />
+                Total
+              </span>
+              <span className="text-[11px] font-bold text-slate-700 bg-slate-100 border border-slate-200 px-2.5 py-0.5 rounded-full">
+                Cumulé
+              </span>
+            </div>
+
+            <div className="my-3">
+              <div className="text-4xl sm:text-5xl font-black text-[#0A3D8F] tracking-tight">
+                {stats.totalAllTime}
+              </div>
+              <div className="text-sm font-bold text-slate-700 mt-1">
+                Total contacts patients
+              </div>
+            </div>
+
+            <div className="text-xs text-slate-500 pt-2 border-t border-slate-100 flex items-center justify-between">
+              <span>Chat : {stats.chatCount}</span>
+              <span className="font-semibold text-slate-700">Appels : {stats.callCount}</span>
             </div>
           </div>
         </div>
@@ -394,7 +427,7 @@ export const PharmaStatsPage: React.FC<PharmaStatsPageProps> = ({
               <span>Barres en bleu EFA (#0A3D8F) : Contacts patients enregistrés</span>
             </div>
             <span className="font-mono text-[11px] text-slate-400">
-              Source: Table stats (Supabase & LocalStorage)
+              Source : Statistiques réelles en temps réel
             </span>
           </div>
         </div>

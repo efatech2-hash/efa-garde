@@ -1,7 +1,6 @@
 import React from 'react';
-import { getSession, setSession, UserRole } from '../lib/auth';
-import { Logo } from './Logo';
-import { ShieldCheck, Clock, CheckCircle, AlertCircle, LogOut } from 'lucide-react';
+import { getSession, UserRole } from '../lib/auth';
+import { Clock, LogOut } from 'lucide-react';
 
 interface PharmaLayoutProps {
   role?: UserRole;
@@ -23,14 +22,6 @@ export const PharmaLayout: React.FC<PharmaLayoutProps> = ({
 
   // FIX 3: IF user.role=pharma_pending => montre écran attente "Vérification licence en cours"
   if (currentRole === 'pharma_pending') {
-    const handleApproveSimulation = () => {
-      if (session) {
-        const updated = { ...session, role: 'pharma_active' as UserRole };
-        setSession(updated);
-        if (onRefreshRole) onRefreshRole();
-      }
-    };
-
     return (
       <div className="min-h-[80vh] flex items-center justify-center p-4">
         <div className="max-w-lg w-full bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl text-center space-y-6 animate-in fade-in duration-300">
@@ -74,15 +65,6 @@ export const PharmaLayout: React.FC<PharmaLayoutProps> = ({
           </p>
 
           <div className="space-y-2 pt-2">
-            {/* Quick Testing Trigger to unblock pending state */}
-            <button
-              onClick={handleApproveSimulation}
-              className="w-full min-h-[48px] py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-xl shadow-emerald-600/30 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95"
-            >
-              <ShieldCheck className="w-4 h-4" />
-              <span>Simuler Validation Licence (Test Direct)</span>
-            </button>
-
             {onLogout && (
               <button
                 onClick={onLogout}

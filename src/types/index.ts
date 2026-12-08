@@ -165,6 +165,18 @@ export interface PharmacyDailyStat {
   client_count: number;
 }
 
+export type PharmacyStatType = 'chat' | 'appel';
+
+export interface PharmacyStatEvent {
+  id?: string;
+  pharmacy_id: string;
+  client_id?: string | null;
+  conversation_id?: string | null;
+  type: PharmacyStatType;
+  date: string; // YYYY-MM-DD
+  created_at: string;
+}
+
 export interface Client {
   id: string;
   nom: string;

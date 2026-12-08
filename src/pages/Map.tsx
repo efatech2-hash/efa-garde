@@ -251,7 +251,6 @@ export const Map: React.FC<MapProps> = ({
       setTimeout(() => setSelfChatNotice(null), 4000);
       return;
     }
-    recordClientContact(pharmaId);
     onOpenChat(pharmaId);
   };
 
@@ -538,7 +537,7 @@ export const Map: React.FC<MapProps> = ({
                             href={`tel:${p.tel}`}
                             onClick={(e) => {
                               e.stopPropagation();
-                              recordClientContact(p.id);
+                              recordClientContact(p.id, 'appel');
                             }}
                             className="min-h-[46px] flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 font-bold text-xs border border-slate-700 transition-colors"
                             title="Appeler l'officine"
