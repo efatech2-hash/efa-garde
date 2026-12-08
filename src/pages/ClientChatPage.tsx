@@ -22,6 +22,8 @@ import {
   canPharmacyUseChat,
   refreshChatAndGardes,
   subscribeChatError,
+  isOwnPharmacy,
+  isSelfChatAttempt,
 } from '../services/store';
 import { playNotificationSound } from '../services/sound';
 import { compressChatImage } from '../utils/imageCompressor';
@@ -174,6 +176,15 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
 
   // Persistent client ID (auth.users.id si connecté, sinon UUID v4 invité)
   const [clientId, setClientId] = useState<string>(() => getOrCreateClientId());
+  const pharmacyOwnerUserId = pharmacy
+    ? (pharmacy as any).owner_user_id || (pharmacy as any).user_id || pharmacy.id
+    : undefined;
+  const isSelfPharma = Boolean(
+    pharmacy &&
+      (isOwnPharmacy(pharmacy, pharmacy.id) ||
+        isSelfChatAttempt(clientId, pharmacy.id, pharmacyOwnerUserId, 'client'))
+  );
+  const [selfChatBlocked, setSelfChatBlocked] = useState(false);
 
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -275,17 +286,37 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
   // Initialize & resolve unique shared conversation in Supabase
   useEffect(() => {
     if (!pharmacy?.id) return;
-    let cancelled = false;
     const pharmacyUserId = (pharmacy as any).owner_user_id || (pharmacy as any).user_id || pharmacy.id;
+    if (
+      isOwnPharmacy(pharmacy, pharmacy.id) ||
+      isSelfChatAttempt(clientId, pharmacy.id, pharmacyUserId, 'client')
+    ) {
+      setSelfChatBlocked(true);
+      setConversation(null);
+      setMessages([]);
+      return;
+    }
+
+    let cancelled = false;
+    setSelfChatBlocked(false);
 
     // Création synchrone immédiate pour rendu instantané
-    const localConv = getOrCreateConversation(clientId, pharmacy.id, pharmacyUserId);
-    setConversation(localConv);
-    markConversationAsRead(localConv.id, 'client', clientId);
-    const localMsgs = loadMessages(localConv.id);
-    setMessages(localMsgs);
-    prevMessagesCountRef.current = localMsgs.length;
-    setPharmaOnline(Boolean(pharmacy.is_garde ?? pharmacy.is_online));
+    try {
+      const localConv = getOrCreateConversation(clientId, pharmacy.id, pharmacyUserId);
+      setConversation(localConv);
+      markConversationAsRead(localConv.id, 'client', clientId);
+      const localMsgs = loadMessages(localConv.id);
+      setMessages(localMsgs);
+      prevMessagesCountRef.current = localMsgs.length;
+      setPharmaOnline(Boolean(pharmacy.is_garde ?? pharmacy.is_online));
+    } catch (err: any) {
+      if (String(err?.message || '').includes('auto-chat interdit')) {
+        setSelfChatBlocked(true);
+        setConversation(null);
+        setMessages([]);
+        return;
+      }
+    }
 
     // Résolution réciproque depuis Supabase (même conversation_id si déjà existante)
     resolveOrCreateConversation(clientId, pharmacy.id, pharmacyUserId)
@@ -299,7 +330,14 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
         setMessages(serverMsgs);
         prevMessagesCountRef.current = serverMsgs.length;
       })
-      .catch(() => {});
+      .catch((err: any) => {
+        if (cancelled) return;
+        if (String(err?.message || '').includes('auto-chat interdit')) {
+          setSelfChatBlocked(true);
+          setConversation(null);
+          setMessages([]);
+        }
+      });
 
     return () => {
       cancelled = true;
@@ -423,6 +461,10 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
 
   // Send Text Message
   const handleSendText = (textToSend?: string) => {
+    if (isSelfPharma || selfChatBlocked) {
+      showToast('Vous ne pouvez pas vous écrire à vous-même');
+      return;
+    }
     const text = (textToSend !== undefined ? textToSend : inputText).trim();
     if (!text || !conversation) return;
 
@@ -536,7 +578,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
         // Libération des pistes audio du micro
         recorder.stream.getTracks().forEach((track) => track.stop());
 
-        if (conversation && audioBlob.size > 0) {
+        if (conversation && audioBlob.size > 0 && !isSelfPharma && !selfChatBlocked) {
           setIsSending(true);
           // Envoi de l'audio vers Supabase Storage (avec fallback garanti en Data URL)
           const audioUrl = await uploadMediaToSupabase(audioBlob, 'audio');
@@ -551,8 +593,9 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
           });
           setIsSending(false);
         }
-      } catch (err) {
+      } catch (err: any) {
         console.error('Erreur traitement audio:', err);
+        if (err?.message) showToast(err.message);
         setIsSending(false);
       } finally {
         setIsRecording(false);
@@ -649,6 +692,10 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
   };
 
   const handleSendPhoto = async () => {
+    if (isSelfPharma || selfChatBlocked) {
+      showToast('Vous ne pouvez pas vous écrire à vous-même');
+      return;
+    }
     if (!pendingPhoto || !conversation) return;
 
     setIsSending(true);
@@ -665,8 +712,9 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
 
       URL.revokeObjectURL(pendingPhoto.previewUrl);
       setPendingPhoto(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Erreur envoi photo:', err);
+      if (err?.message) showToast(err.message);
     } finally {
       setIsSending(false);
     }
@@ -719,14 +767,18 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
         const { latitude, longitude } = pos.coords;
         const itineraryUrl = `https://www.google.com/maps/dir/?api=1&origin=${latitude.toFixed(5)},${longitude.toFixed(5)}&destination=${pharmacy.lat},${pharmacy.lng}&travelmode=driving`;
         const text = `📍 Ma position GPS & itinéraire : ${itineraryUrl}`;
-        if (conversation) {
-          addMessage(conversation.id, 'client', text, {
-            type: 'text',
-            senderId: clientId,
-            receiverId: conversation.pharmacy_user_id || pharmacy?.id,
-            pharmacyId: pharmacy?.id,
-            clientId,
-          });
+        if (conversation && !isSelfPharma && !selfChatBlocked) {
+          try {
+            addMessage(conversation.id, 'client', text, {
+              type: 'text',
+              senderId: clientId,
+              receiverId: conversation.pharmacy_user_id || pharmacy?.id,
+              pharmacyId: pharmacy?.id,
+              clientId,
+            });
+          } catch (err: any) {
+            showToast(err?.message || 'Erreur envoi position');
+          }
         }
       },
       (err) => {
@@ -770,6 +822,28 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
         >
           Retour à la carte
         </button>
+      </div>
+    );
+  }
+
+  if (isSelfPharma || selfChatBlocked) {
+    return (
+      <div className="h-[100dvh] flex flex-col items-center justify-center bg-[#0b141a] text-slate-200 p-6 text-center">
+        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl">
+          <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-sky-500/20 text-sky-300 border border-sky-400/40">
+            C&apos;est votre pharmacie
+          </span>
+          <p className="text-base font-bold text-white">
+            Vous ne pouvez pas vous écrire à vous-même
+          </p>
+          <button
+            type="button"
+            onClick={onBack}
+            className="w-full px-4 py-2.5 rounded-xl bg-[#0A3D8F] hover:bg-[#082e6d] text-white font-bold cursor-pointer"
+          >
+            Retour à la carte
+          </button>
+        </div>
       </div>
     );
   }
@@ -868,8 +942,8 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
             <Info className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
 
-          {/* Call button [📞] : visible uniquement si de garde */}
-          {Boolean(pharmacy?.is_garde ?? pharmacy?.is_online) && (
+          {/* Call button [📞] : visible uniquement si de garde et pas soi-même */}
+          {!isSelfPharma && Boolean(pharmacy?.is_garde ?? pharmacy?.is_online) && (
             <a
               href={`tel:${pharmacy.tel}`}
               className="p-1.5 sm:px-3 sm:py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center gap-1.5 text-xs font-semibold border border-white/20 transition-all cursor-pointer"

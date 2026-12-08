@@ -206,6 +206,25 @@ export function getSupabaseClient(): SupabaseClient | null {
   return null;
 }
 
+let publicAnonSupabaseClient: SupabaseClient | null = null;
+export function getPublicAnonSupabaseClient(): SupabaseClient | null {
+  const { url, anonKey } = getStoredSupabaseConfig();
+  if (!isValidSupabaseCredentials(url, anonKey)) {
+    return null;
+  }
+  if (!publicAnonSupabaseClient) {
+    publicAnonSupabaseClient = createClient(url.trim(), anonKey.trim(), {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+        storageKey: 'efa-garde-public-anon',
+      },
+    });
+  }
+  return publicAnonSupabaseClient;
+}
+
 /**
  * Enregistre un utilisateur dans `public.utilisateurs` et `public.users`
  * Modèle identique à `user_consents` : INSERT direct via supabase.from(...).insert([...])
@@ -2031,6 +2050,168 @@ export async function resolveClientUuid(): Promise<string> {
   return getOrCreateClientId();
 }
 
+export interface ConnectedPharmacyContext {
+  isPharmaUser: boolean;
+  pharmacyId: string | null;
+  authUserId: string | null;
+  email: string | null;
+}
+
+export function getConnectedPharmacyContext(): ConnectedPharmacyContext {
+  if (typeof window === 'undefined') {
+    return { isPharmaUser: false, pharmacyId: null, authUserId: null, email: null };
+  }
+
+  let session: { role?: string; pharmaId?: string; email?: string } | null = null;
+  try {
+    const raw = localStorage.getItem('efa_session');
+    if (raw) session = JSON.parse(raw);
+  } catch {
+    session = null;
+  }
+
+  const storedRole =
+    localStorage.getItem('efa_garde_role') ||
+    localStorage.getItem('role') ||
+    session?.role;
+
+  const isPharmaUser =
+    storedRole === 'pharma' ||
+    session?.role === 'pharma' ||
+    session?.role === 'pharma_active' ||
+    session?.role === 'pharma_pending';
+
+  const rawAuthUid =
+    (isValidUuid(authenticatedClientUuid) ? authenticatedClientUuid : null) ||
+    localStorage.getItem('client_id') ||
+    localStorage.getItem('efa_client_id');
+  const authUserId = isValidUuid(rawAuthUid) ? rawAuthUid.trim() : null;
+  const email = session?.email ? String(session.email).trim().toLowerCase() : null;
+
+  if (!isPharmaUser) {
+    return { isPharmaUser: false, pharmacyId: null, authUserId, email };
+  }
+
+  const rawPharmaId =
+    session?.pharmaId ||
+    localStorage.getItem('pharma_id') ||
+    localStorage.getItem('efa_active_pharma_id') ||
+    null;
+  const pharmacyId = rawPharmaId && rawPharmaId.trim() ? rawPharmaId.trim() : null;
+
+  return { isPharmaUser: true, pharmacyId, authUserId, email };
+}
+
+export function isOwnPharmacy(
+  pharmacy?: Partial<Pharmacie> | null,
+  targetPharmacyId?: string | null
+): boolean {
+  const ctx = getConnectedPharmacyContext();
+  if (!ctx.isPharmaUser) return false;
+
+  const candidateId = (pharmacy?.id || targetPharmacyId || '').trim();
+  if (ctx.pharmacyId && candidateId && candidateId === ctx.pharmacyId) {
+    return true;
+  }
+
+  const ownerUserId = (
+    (pharmacy as any)?.owner_user_id ||
+    (pharmacy as any)?.user_id ||
+    ''
+  ).trim();
+  if (ctx.authUserId && ownerUserId && ownerUserId === ctx.authUserId) {
+    return true;
+  }
+  if (ctx.pharmacyId && ownerUserId && ownerUserId === ctx.pharmacyId) {
+    return true;
+  }
+
+  const pharmaEmail = (pharmacy?.email_pro || '').trim().toLowerCase();
+  if (ctx.email && pharmaEmail && pharmaEmail === ctx.email) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isSelfChatAttempt(
+  clientId?: string | null,
+  pharmacieId?: string | null,
+  pharmacyUserId?: string | null,
+  sender: 'client' | 'pharma' | 'admin' = 'client'
+): boolean {
+  if (sender === 'admin') return false;
+
+  const cleanClient = (clientId || '').trim();
+  const cleanPharma = (pharmacieId || '').trim();
+  const cleanPharmaUser = (pharmacyUserId || '').trim();
+
+  if (isSuperAdminId(cleanClient)) return false;
+
+  if (cleanClient && cleanPharma && cleanClient === cleanPharma) {
+    return true;
+  }
+  if (cleanClient && cleanPharmaUser && cleanClient === cleanPharmaUser) {
+    return true;
+  }
+
+  const matchedPharma = cleanPharma
+    ? memoryPharmacies.find((p) => p.id === cleanPharma)
+    : undefined;
+  const matchedOwnerUid = (
+    (matchedPharma as any)?.owner_user_id ||
+    (matchedPharma as any)?.user_id ||
+    ''
+  ).trim();
+  if (cleanClient && matchedOwnerUid && cleanClient === matchedOwnerUid) {
+    return true;
+  }
+
+  const ctx = getConnectedPharmacyContext();
+  if (sender === 'client') {
+    if (isOwnPharmacy(matchedPharma, cleanPharma)) {
+      return true;
+    }
+    if (
+      ctx.isPharmaUser &&
+      ctx.pharmacyId &&
+      ((cleanPharma && cleanPharma === ctx.pharmacyId) ||
+        (cleanPharmaUser && cleanPharmaUser === ctx.pharmacyId) ||
+        (cleanClient && cleanClient === ctx.pharmacyId))
+    ) {
+      return true;
+    }
+  } else if (sender === 'pharma') {
+    if (ctx.isPharmaUser && ctx.pharmacyId && cleanClient && cleanClient === ctx.pharmacyId) {
+      return true;
+    }
+    if (ctx.isPharmaUser && ctx.authUserId && cleanClient && cleanClient === ctx.authUserId) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isSelfConversation(c: Conversation): boolean {
+  if (!c) return false;
+  if (c.admin_id || isSuperAdminId(c.client_id)) return false;
+  const pid = (c.pharmacy_id || c.pharmacie_id || '').trim();
+  const puid = (c.pharmacy_user_id || '').trim();
+  const cid = (c.client_id || '').trim();
+  if (!cid) return false;
+  if (pid && cid === pid) return true;
+  if (puid && cid === puid) return true;
+  const matchedPharma = pid ? memoryPharmacies.find((p) => p.id === pid) : undefined;
+  const ownerUid = (
+    (matchedPharma as any)?.owner_user_id ||
+    (matchedPharma as any)?.user_id ||
+    ''
+  ).trim();
+  if (ownerUid && cid === ownerUid) return true;
+  return false;
+}
+
 /* =========================================================
    ABONNEMENTS : TABLE `public.abonnements`
    - Inscription pharmacie / Paiement WhatsApp -> INSERT INTO public.abonnements
@@ -2652,14 +2833,16 @@ export function loadConversations(
   clientId?: string,
   pharmacyUserId?: string
 ): Conversation[] {
-  const all = [...memoryConversations].map((c) => {
-    const pid = c.pharmacy_id || c.pharmacie_id || '';
-    return {
-      ...c,
-      pharmacy_id: pid,
-      pharmacie_id: c.pharmacie_id || pid,
-    };
-  });
+  const all = [...memoryConversations]
+    .filter((c) => !isSelfConversation(c))
+    .map((c) => {
+      const pid = c.pharmacy_id || c.pharmacie_id || '';
+      return {
+        ...c,
+        pharmacy_id: pid,
+        pharmacie_id: c.pharmacie_id || pid,
+      };
+    });
 
   all.sort((a, b) => {
     const timeA = new Date(a.last_message_at || a.updated_at || a.created_at || 0).getTime();
@@ -2947,6 +3130,14 @@ async function ensureConversationInDB(conv: Conversation): Promise<string> {
       : ensureUuid(conv.admin_id, `admin::${conv.admin_id}`)
     : undefined;
 
+  if (
+    !safeAdminId &&
+    !isSuperAdminId(safeClientId) &&
+    isSelfChatAttempt(safeClientId, safePharmacyId, safePharmacyUserId, 'pharma')
+  ) {
+    return safeConvId;
+  }
+
   if (persistedConversationIds.has(safeConvId)) return safeConvId;
   const existingPromise = inFlightConversationInserts.get(safeConvId);
   if (existingPromise) {
@@ -3123,6 +3314,10 @@ export function getOrCreateConversation(
     ? pharmacyUserId.trim()
     : safePharmacyId;
 
+  if (isSelfChatAttempt(safeClientId, safePharmacyId, safePharmacyUserId, 'client')) {
+    throw new Error('auto-chat interdit');
+  }
+
   const existing = memoryConversations.find(
     (c) =>
       c.client_id === safeClientId &&
@@ -3183,6 +3378,10 @@ export async function resolveOrCreateConversation(
   const safePharmacyUserId = isValidUuid(pharmacyUserId)
     ? pharmacyUserId.trim()
     : safePharmacyId;
+
+  if (isSelfChatAttempt(safeClientId, safePharmacyId, safePharmacyUserId, 'client')) {
+    throw new Error('auto-chat interdit');
+  }
 
   try {
     const sb = getSupabaseClient();
@@ -3479,6 +3678,21 @@ export function addMessage(
     ? resolvedClientId
     : resolvedPharmacyId;
 
+  if (
+    sender !== 'admin' &&
+    !isSuperAdminId(resolvedClientId) &&
+    !conv?.admin_id &&
+    (senderId === receiverId ||
+      isSelfChatAttempt(
+        resolvedClientId,
+        resolvedPharmacyId,
+        conv?.pharmacy_user_id,
+        sender
+      ))
+  ) {
+    throw new Error('auto-chat interdit : vous ne pouvez pas vous écrire à vous-même.');
+  }
+
   const newMsg: Message = {
     id: generateUuid(),
     conversation_id: safeConversationId,
@@ -3578,6 +3792,21 @@ export function addMessage(
         newMsg.receiver_id,
         sender === 'pharma' ? `client::${finalClientId}` : `pharma::${finalPharmacyId}`
       );
+
+      if (
+        sender !== 'admin' &&
+        !isSuperAdminId(finalClientId) &&
+        !conv?.admin_id &&
+        (finalSenderId === finalReceiverId ||
+          isSelfChatAttempt(
+            finalClientId,
+            finalPharmacyId,
+            conv?.pharmacy_user_id,
+            sender
+          ))
+      ) {
+        return;
+      }
 
       const convToEnsure: Conversation = conv
         ? {
@@ -4299,12 +4528,24 @@ export function getTodayDateStr(): string {
   return `${y}-${m}-${day}`;
 }
 
+export function normalizePubPosition(rawPos?: string | null): string {
+  const cleaned = String(rawPos || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '_');
+  if (cleaned === 'espacepub') return 'espace_pub';
+  return cleaned;
+}
+
 function normalizePubRow(row: any): Pub {
   const imageUrl = String(row?.image_url || row?.image || '').trim();
   const entreprise = String(row?.entreprise || row?.sponsor || '').trim();
-  const pos: PubPosition =
-    row?.position === 'accueil' || row?.position === 'pharmacie'
-      ? row.position
+  const normPos = normalizePubPosition(row?.position);
+  const pos: PubPosition | undefined =
+    normPos === 'accueil' || normPos === 'pharmacie' || normPos === 'espace_pub'
+      ? (normPos as PubPosition)
+      : row?.position == null || String(row.position).trim() === ''
+      ? undefined
       : 'espace_pub';
   return {
     id: String(row?.id || ''),
@@ -4332,8 +4573,9 @@ export function isPubCurrentlyActive(
   if (!pub || pub.actif !== true) return false;
   const start = (pub.date_debut || '').slice(0, 10);
   const end = (pub.date_fin || '').slice(0, 10);
-  if (!start || !end) return false;
-  return refDateStr >= start && refDateStr <= end;
+  if (start && refDateStr < start) return false;
+  if (end && refDateStr > end) return false;
+  return true;
 }
 
 export function getPubStatus(
@@ -4352,18 +4594,79 @@ export function loadPubs(): Pub[] {
   return memoryPubs;
 }
 
+export function isPubVisibleInEspacePub(pub: Pub, isPharmaUser = false): boolean {
+  const normPos = normalizePubPosition(pub.position);
+  if (!normPos || normPos === 'espace_pub' || normPos === 'accueil') {
+    return true;
+  }
+  if (isPharmaUser && normPos === 'pharmacie') {
+    return true;
+  }
+  return false;
+}
+
 export function loadActivePubs(position?: PubPosition): Pub[] {
   const today = getTodayDateStr();
+  const isPharma =
+    typeof window !== 'undefined' &&
+    (localStorage.getItem('efa_garde_role') === 'pharma' ||
+      localStorage.getItem('role') === 'pharma');
   return memoryPubs.filter((p) => {
     if (!isPubCurrentlyActive(p, today)) return false;
-    if (position && p.position !== position) return false;
-    return true;
+    if (position) {
+      return normalizePubPosition(p.position) === normalizePubPosition(position);
+    }
+    return isPubVisibleInEspacePub(p, isPharma);
   });
 }
 
 export function savePubs(list: Pub[]) {
   memoryPubs = list;
   notifyChange();
+}
+
+export async function getPublicites(): Promise<{
+  pubs: Pub[];
+  error: string | null;
+}> {
+  try {
+    const sb = getPublicAnonSupabaseClient();
+    if (!sb) {
+      const msg =
+        'Configuration Supabase manquante (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY).';
+      console.error('[EFA PUB] getPublicites:', msg);
+      return { pubs: loadActivePubs(), error: msg };
+    }
+
+    const { data, error } = await sb
+      .from('publicites')
+      .select('*')
+      .eq('actif', true)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.error('[EFA PUB] getPublicites Supabase error:', {
+        message: error.message,
+        details: error.details,
+        hint: error.hint,
+        code: error.code,
+      });
+      return { pubs: loadActivePubs(), error: error.message || 'Erreur lecture publicites' };
+    }
+
+    const today = getTodayDateStr();
+    const normalized = Array.isArray(data) ? data.map(normalizePubRow) : [];
+    const activeOnly = normalized.filter((p) => isPubCurrentlyActive(p, today));
+    memoryPubs = normalized;
+    notifyChange();
+    return { pubs: activeOnly, error: null };
+  } catch (err: any) {
+    console.error('[EFA PUB] getPublicites exception:', err);
+    return {
+      pubs: loadActivePubs(),
+      error: err?.message || String(err) || 'Erreur inconnue',
+    };
+  }
 }
 
 export async function fetchPublicites(): Promise<Pub[]> {
@@ -4376,9 +4679,7 @@ export async function fetchPublicites(): Promise<Pub[]> {
       .order('created_at', { ascending: false });
 
     if (error) {
-      if (!isNetworkFetchError(error)) {
-        console.warn('[EFA PUB] SELECT publicites:', error.message);
-      }
+      console.warn('[EFA PUB] SELECT publicites:', error.message, error);
       return memoryPubs;
     }
 
@@ -4387,9 +4688,7 @@ export async function fetchPublicites(): Promise<Pub[]> {
     notifyChange();
     return normalized;
   } catch (err) {
-    if (!isNetworkFetchError(err)) {
-      console.warn('[EFA PUB] fetchPublicites exception:', err);
-    }
+    console.warn('[EFA PUB] fetchPublicites exception:', err);
     return memoryPubs;
   }
 }
@@ -4410,6 +4709,7 @@ export async function createPublicite(payload: {
     if (!sb) {
       return { ok: false, error: 'Client Supabase indisponible.' };
     }
+    const normPos = normalizePubPosition(payload.position) || 'espace_pub';
     const insertRow = {
       titre: payload.titre.trim(),
       entreprise: payload.entreprise.trim(),
@@ -4418,7 +4718,7 @@ export async function createPublicite(payload: {
       date_debut: payload.date_debut.slice(0, 10),
       date_fin: payload.date_fin.slice(0, 10),
       actif: Boolean(payload.actif),
-      position: payload.position || 'espace_pub',
+      position: normPos,
       note_tarif: (payload.note_tarif || '').trim(),
     };
     const { data, error } = await sb
@@ -4472,7 +4772,8 @@ export async function updatePublicite(
     if (patch.date_fin !== undefined)
       cleanPatch.date_fin = patch.date_fin.slice(0, 10);
     if (patch.actif !== undefined) cleanPatch.actif = Boolean(patch.actif);
-    if (patch.position !== undefined) cleanPatch.position = patch.position;
+    if (patch.position !== undefined)
+      cleanPatch.position = normalizePubPosition(patch.position) || 'espace_pub';
     if (patch.note_tarif !== undefined)
       cleanPatch.note_tarif = patch.note_tarif.trim();
 

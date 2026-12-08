@@ -21,6 +21,7 @@ import {
   isSuperAdminId,
   refreshChatAndGardes,
   subscribeChatError,
+  isSelfChatAttempt,
 } from '../services/store';
 import { compressChatImage } from '../utils/imageCompressor';
 import { playNotificationSound } from '../services/sound';
@@ -227,6 +228,23 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
     });
   }, []);
 
+  const isSelfConvForCurrentPharma = (conv: Conversation | null | undefined): boolean => {
+    if (!conv || !currentPharma) return false;
+    if (conv.admin_id || isSuperAdminId(conv.client_id)) return false;
+    const cid = (conv.client_id || '').trim();
+    const pid = (conv.pharmacy_id || conv.pharmacie_id || currentPharma.id || '').trim();
+    const ownerUid = (
+      (currentPharma as any).owner_user_id ||
+      (currentPharma as any).user_id ||
+      ''
+    ).trim();
+    if (!cid) return false;
+    if (cid === currentPharma.id || (pid && cid === pid) || (ownerUid && cid === ownerUid)) {
+      return true;
+    }
+    return isSelfChatAttempt(cid, currentPharma.id, ownerUid || pid, 'pharma');
+  };
+
   const handleManualRefresh = async () => {
     if (!currentPharma || isRefreshing) return;
     setIsRefreshing(true);
@@ -240,14 +258,15 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
         pharmacyUserId: pharmaUserId,
         conversationId: selectedConvIdRef.current || undefined,
       });
-      setConversations(res.conversations);
+      const safeConvs = res.conversations.filter((c) => !isSelfConvForCurrentPharma(c));
+      setConversations(safeConvs);
       if (selectedConvIdRef.current) {
         setMessages(res.messages);
         prevMsgCountRef.current = res.messages.length;
-      } else if (res.conversations.length > 0) {
-        setSelectedConv(res.conversations[0]);
-        selectedConvIdRef.current = res.conversations[0].id;
-        const firstMsgs = await fetchMessages(res.conversations[0].id);
+      } else if (safeConvs.length > 0) {
+        setSelectedConv(safeConvs[0]);
+        selectedConvIdRef.current = safeConvs[0].id;
+        const firstMsgs = await fetchMessages(safeConvs[0].id);
         setMessages(firstMsgs);
         prevMsgCountRef.current = firstMsgs.length;
       }
@@ -267,7 +286,9 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
       (currentPharma as any).owner_user_id ||
       (currentPharma as any).user_id ||
       currentPharma.id;
-    const list = loadConversations(currentPharma.id, undefined, pharmaUserId);
+    const list = loadConversations(currentPharma.id, undefined, pharmaUserId).filter(
+      (c) => !isSelfConvForCurrentPharma(c)
+    );
     setConversations(list);
 
     const activeId = selectedConvIdRef.current;
@@ -292,10 +313,11 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
     fetchConversations(currentPharma.id, undefined, pharmaUserId)
       .then((serverConvs) => {
         if (serverConvs) {
-          setConversations(serverConvs);
-          if (!selectedConvIdRef.current && serverConvs.length > 0) {
-            setSelectedConv(serverConvs[0]);
-            selectedConvIdRef.current = serverConvs[0].id;
+          const safeServerConvs = serverConvs.filter((c) => !isSelfConvForCurrentPharma(c));
+          setConversations(safeServerConvs);
+          if (!selectedConvIdRef.current && safeServerConvs.length > 0) {
+            setSelectedConv(safeServerConvs[0]);
+            selectedConvIdRef.current = safeServerConvs[0].id;
           }
           // Si un client_id n'est pas encore résolu en clients.nom, charger la table clients
           const hasUnresolvedClient = serverConvs.some(
@@ -439,6 +461,11 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
     const text = (quickMsg !== undefined ? quickMsg : inputText).trim();
     if (!text || !selectedConv) return;
 
+    if (isSelfConvForCurrentPharma(selectedConv)) {
+      showToast('Vous ne pouvez pas vous écrire à vous-même');
+      return;
+    }
+
     if (selectedConv.is_blocked) {
       if (selectedConv.blocked_by_type === 'client') {
         showToast('Cette conversation a été bloquée par le client.');
@@ -504,6 +531,10 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
 
   const handleSendPhoto = async () => {
     if (!pendingPhoto || !selectedConv) return;
+    if (isSelfConvForCurrentPharma(selectedConv)) {
+      showToast('Vous ne pouvez pas vous écrire à vous-même');
+      return;
+    }
     setIsSendingPhoto(true);
     try {
       const url = await uploadMediaToSupabase(pendingPhoto.file, 'images');
@@ -517,8 +548,9 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
       });
       URL.revokeObjectURL(pendingPhoto.previewUrl);
       setPendingPhoto(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Erreur envoi photo pharma:', err);
+      if (err?.message) showToast(err.message);
     } finally {
       setIsSendingPhoto(false);
     }
@@ -573,6 +605,10 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
         recorder.stream.getTracks().forEach((t) => t.stop());
 
         if (selectedConv && audioBlob.size > 0) {
+          if (isSelfConvForCurrentPharma(selectedConv)) {
+            showToast('Vous ne pouvez pas vous écrire à vous-même');
+            return;
+          }
           const audioUrl = await uploadMediaToSupabase(audioBlob, 'audio');
           addMessage(selectedConv.id, 'pharma', '🎤 Message vocal', {
             type: 'audio',
@@ -584,8 +620,9 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
             clientId: selectedConv.admin_id || selectedConv.client_id,
           });
         }
-      } catch (err) {
+      } catch (err: any) {
         console.error('Erreur enregistrement:', err);
+        if (err?.message) showToast(err.message);
       } finally {
         setIsRecording(false);
         setRecordingSeconds(0);

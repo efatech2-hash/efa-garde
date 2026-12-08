@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Pub } from '../types';
 import {
-  fetchPublicites,
+  getPublicites,
+  getTodayDateStr,
+  isPubCurrentlyActive,
+  isPubVisibleInEspacePub,
   loadActivePubs,
+  normalizePubPosition,
   subscribeToStore,
 } from '../services/store';
 import {
@@ -32,19 +36,65 @@ function getSafeExternalUrl(rawUrl?: string): string | null {
 export const EspacePubPage: React.FC<EspacePubPageProps> = () => {
   const [pubs, setPubs] = useState<Pub[]>(() => loadActivePubs());
   const [loading, setLoading] = useState<boolean>(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+
+  const filterVisiblePubs = (list: Pub[]): Pub[] => {
+    const today = getTodayDateStr();
+    const isPharma =
+      typeof window !== 'undefined' &&
+      (localStorage.getItem('efa_garde_role') === 'pharma' ||
+        localStorage.getItem('role') === 'pharma');
+
+    return list.filter((pub) => {
+      if (!isPubCurrentlyActive(pub, today)) return false;
+      const normPos = normalizePubPosition(pub.position);
+      if (!normPos || normPos === 'espace_pub' || normPos === 'accueil') {
+        return true;
+      }
+      return isPubVisibleInEspacePub(pub, isPharma);
+    });
+  };
 
   useEffect(() => {
+    let active = true;
     const unsub = subscribeToStore(() => {
-      setPubs(loadActivePubs());
-    });
-    fetchPublicites()
-      .then(() => {
+      if (active) {
         setPubs(loadActivePubs());
-      })
-      .finally(() => {
-        setLoading(false);
-      });
-    return () => unsub();
+      }
+    });
+
+    (async () => {
+      try {
+        console.log('[EspacePubPage] Chargement public des publicités actives...');
+        const { pubs: loadedPubs, error } = await getPublicites();
+        if (!active) return;
+        if (error) {
+          console.error('[EspacePubPage] Erreur lecture publicités:', error);
+          setFetchError(error);
+        } else {
+          setFetchError(null);
+        }
+        const visible = filterVisiblePubs(loadedPubs);
+        console.log('[EspacePubPage] Publicités actives visibles:', visible.length);
+        setPubs(visible);
+      } catch (err: any) {
+        if (!active) return;
+        console.error('[EspacePubPage] Exception chargement publicités:', {
+          message: err?.message,
+          name: err?.name,
+          stack: err?.stack,
+          err,
+        });
+        setFetchError(err?.message || String(err));
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
   const rawWhatsapp = (import.meta.env.VITE_WHATSAPP_NUMBER || '22896100972').replace(/[^0-9]/g, '');
@@ -93,6 +143,12 @@ export const EspacePubPage: React.FC<EspacePubPageProps> = () => {
           <span>Contacter par WhatsApp</span>
         </a>
       </div>
+
+      {fetchError && (
+        <div className="bg-red-950/50 border border-red-500/40 rounded-2xl px-4 py-3 text-xs text-red-200 text-center">
+          Erreur lors du chargement des publicités : {fetchError}
+        </div>
+      )}
 
       {/* Grid 2 colonnes cards pub ou Etat vide */}
       {loading && pubs.length === 0 ? (

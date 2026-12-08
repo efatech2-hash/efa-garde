@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Pharmacie } from '../types';
 import { PharmacyMap } from '../components/PharmacyMap';
 import { PharmacyCard } from '../components/PharmacyCard';
-import { trackItineraryClick, recordClientContact, fetchApprovedPharmacies, fetchDemandesAbonnement, getPharmacyListTier, canPharmacyUseChat, refreshChatAndGardes } from '../services/store';
+import { trackItineraryClick, recordClientContact, fetchApprovedPharmacies, fetchDemandesAbonnement, getPharmacyListTier, canPharmacyUseChat, refreshChatAndGardes, isOwnPharmacy } from '../services/store';
 import {
   get3ClosestPharmacies,
   getDistance,
@@ -51,6 +51,7 @@ export const Map: React.FC<MapProps> = ({
   const [showInstallHelpModal, setShowInstallHelpModal] = useState(false);
   const [fetchedPharmacies, setFetchedPharmacies] = useState<Pharmacie[]>([]);
   const [isRefreshingList, setIsRefreshingList] = useState(false);
+  const [selfChatNotice, setSelfChatNotice] = useState<string | null>(null);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
   const handleInstallWebApp = async () => {
@@ -240,8 +241,27 @@ export const Map: React.FC<MapProps> = ({
     return { mapPharmacies: forMap, listedPharmacies: forList };
   }, [pharmacies, fetchedPharmacies, searchQuery, onlyOnline, userLocation]);
 
+  const handleSafeOpenChat = (pharmaId: string) => {
+    const target =
+      listedPharmacies.find((item) => item.id === pharmaId) ||
+      mapPharmacies.find((item) => item.id === pharmaId) ||
+      (selectedPharmacy?.id === pharmaId ? selectedPharmacy : undefined);
+    if (isOwnPharmacy(target, pharmaId)) {
+      setSelfChatNotice('Vous ne pouvez pas vous écrire à vous-même');
+      setTimeout(() => setSelfChatNotice(null), 4000);
+      return;
+    }
+    recordClientContact(pharmaId);
+    onOpenChat(pharmaId);
+  };
+
   return (
     <div className="w-full max-w-7xl mx-auto px-3 sm:px-6 py-3 space-y-3 pb-28">
+      {selfChatNotice && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[1000] bg-slate-900/95 text-white border border-amber-400/70 px-4 py-2.5 rounded-2xl shadow-2xl text-xs sm:text-sm font-bold animate-in fade-in">
+          {selfChatNotice}
+        </div>
+      )}
       {/* 1. BANNIÈRE ACCÈS LIBRE (AUCUN LOGIN OBLIGATOIRE) */}
       <div className="w-full bg-sky-100 text-sky-950 border border-sky-300 rounded-2xl p-4 sm:p-4 shadow-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div className="space-y-1">
@@ -357,7 +377,7 @@ export const Map: React.FC<MapProps> = ({
               <PharmacyCard
                 pharmacy={selectedPharmacy}
                 onClose={() => setSelectedPharmacy(null)}
-                onOpenChat={onOpenChat}
+                onOpenChat={handleSafeOpenChat}
                 distanceKm={selectedPharmacy.distanceKm}
                 userLocation={userLocation}
               />
@@ -408,6 +428,7 @@ export const Map: React.FC<MapProps> = ({
               const isPlanStar = tier === 0;
               const isVertPaid = tier === 1;
               const isClosest = userLocation && index === 0;
+              const isSelfPharmacy = isOwnPharmacy(p, p.id);
 
               // Format textuel : "Pharmacie Dékon - À 800m de vous"
               const distanceText =
@@ -432,7 +453,7 @@ export const Map: React.FC<MapProps> = ({
                   className={`w-full p-4 rounded-2xl transition-all cursor-pointer space-y-3 shadow-lg relative ${cardStyleClass}`}
                 >
                   {/* Badges hiérarchiques */}
-                  {(isPlanStar || isClosest) && (
+                  {(isPlanStar || isClosest || isSelfPharmacy) && (
                     <div className="flex flex-wrap items-center gap-2">
                       {isPlanStar && (
                         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-gradient-to-r from-yellow-400 to-amber-400 text-slate-950 shadow-md">
@@ -444,6 +465,11 @@ export const Map: React.FC<MapProps> = ({
                         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-emerald-500 text-slate-950 shadow-md">
                           <Sparkles className="w-3.5 h-3.5 fill-slate-950" />
                           <span>LA PLUS PROCHE ⭐</span>
+                        </span>
+                      )}
+                      {isSelfPharmacy && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-sky-500/20 text-sky-300 border border-sky-400/40">
+                          C&apos;est votre pharmacie
                         </span>
                       )}
                     </div>
@@ -494,8 +520,8 @@ export const Map: React.FC<MapProps> = ({
                   {/* Actions faciles au pouce : Appeler (si de garde), Itinéraire, Chatter */}
                   {(() => {
                     const isGarde = Boolean(p.is_garde ?? p.is_online);
-                    const canCall = isGarde;
-                    const canChat = canPharmacyUseChat(p);
+                    const canCall = !isSelfPharmacy && isGarde;
+                    const canChat = !isSelfPharmacy && canPharmacyUseChat(p);
                     const colCount = 1 + (canCall ? 1 : 0) + (canChat ? 1 : 0);
                     const gridColsClass =
                       colCount === 3
@@ -541,8 +567,7 @@ export const Map: React.FC<MapProps> = ({
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              recordClientContact(p.id);
-                              onOpenChat(p.id);
+                              handleSafeOpenChat(p.id);
                             }}
                             className="min-h-[46px] flex items-center justify-center gap-1.5 rounded-xl font-bold text-xs transition-all bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/30 cursor-pointer"
                             title="Discuter en direct"

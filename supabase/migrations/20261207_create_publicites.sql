@@ -1,7 +1,7 @@
 -- ==============================================================================
 -- EFA GARDE - TABLE `public.publicites` (Gestion Publicités Automatique)
 -- - Création de la table avec dates début/fin, statut actif, position, note_tarif
--- - RLS : lecture publique uniquement pour les pubs actives dans leur période,
+-- - RLS : lecture publique des pubs actives (anon + authenticated),
 --         lecture complète et écriture (INSERT/UPDATE/DELETE) réservées à l'admin
 -- - Realtime activé pour synchronisation instantanée
 -- ==============================================================================
@@ -15,11 +15,14 @@ CREATE TABLE IF NOT EXISTS public.publicites (
   date_debut DATE NOT NULL DEFAULT CURRENT_DATE,
   date_fin DATE NOT NULL DEFAULT (CURRENT_DATE + INTERVAL '30 days')::date,
   actif BOOLEAN NOT NULL DEFAULT true,
-  position TEXT NOT NULL DEFAULT 'espace_pub'
-    CHECK (position IN ('accueil', 'espace_pub', 'pharmacie')),
+  position TEXT DEFAULT 'espace_pub',
   note_tarif TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Assouplir une éventuelle ancienne contrainte stricte sur position si la table existait déjà
+ALTER TABLE public.publicites
+  DROP CONSTRAINT IF EXISTS publicites_position_check;
 
 -- Index pour optimiser le tri et le filtrage des publicités actives
 CREATE INDEX IF NOT EXISTS idx_publicites_active_dates
@@ -32,13 +35,14 @@ CREATE INDEX IF NOT EXISTS idx_publicites_position
 ALTER TABLE public.publicites ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "publicites_select_active" ON public.publicites;
+DROP POLICY IF EXISTS "Lecture publique des pubs actives" ON public.publicites;
 DROP POLICY IF EXISTS "publicites_admin_all" ON public.publicites;
 
--- 1. Lecture publique : uniquement les pubs actives dans l'intervalle [date_debut, date_fin]
-CREATE POLICY "publicites_select_active"
+-- 1. Lecture publique des pubs actives (client anon + utilisateur connecté)
+CREATE POLICY "Lecture publique des pubs actives"
   ON public.publicites
   FOR SELECT
-  TO public, anon, authenticated
+  TO anon, authenticated
   USING (
     actif = true
     AND CURRENT_DATE >= date_debut
@@ -61,8 +65,8 @@ CREATE POLICY "publicites_admin_all"
 
 -- Droits SQL explicites
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
-GRANT SELECT ON TABLE public.publicites TO anon;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.publicites TO authenticated;
+GRANT SELECT ON TABLE public.publicites TO anon, authenticated;
+GRANT INSERT, UPDATE, DELETE ON TABLE public.publicites TO authenticated;
 
 -- Realtime activé sur la table publicites
 ALTER TABLE public.publicites REPLICA IDENTITY FULL;
