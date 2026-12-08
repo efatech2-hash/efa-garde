@@ -1730,232 +1730,377 @@ export function getClientDisplayName(clientId: string): string {
   return clientId;
 }
 
+export function normalizeClientName(raw: string): string {
+  return (raw || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+export interface NormalizedPhoneResult {
+  canonical: string;
+  local: string;
+  compareKey: string;
+  variants: string[];
+  isValid: boolean;
+}
+
+export function normalizeClientPhone(raw: string): NormalizedPhoneResult {
+  const trimmed = (raw || '').trim();
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) {
+    return { canonical: '', local: '', compareKey: '', variants: [], isValid: false };
+  }
+
+  let local = digits;
+  let isTogo = false;
+
+  if (digits.startsWith('00228') && digits.length >= 13) {
+    local = digits.slice(5);
+    isTogo = local.length === 8;
+  } else if (digits.startsWith('228') && digits.length >= 11) {
+    local = digits.slice(3);
+    isTogo = local.length === 8;
+  } else if (digits.length === 8) {
+    local = digits;
+    isTogo = true;
+  }
+
+  if (isTogo) {
+    const canonical = `+228${local}`;
+    const compareKey = `228${local}`;
+    const variants = Array.from(
+      new Set([local, `228${local}`, `+228${local}`, `00228${local}`])
+    );
+    return { canonical, local, compareKey, variants, isValid: true };
+  }
+
+  const strippedIntl = digits.startsWith('00') ? digits.slice(2) : digits;
+  const canonical = trimmed.startsWith('+') || digits.startsWith('00')
+    ? `+${strippedIntl}`
+    : strippedIntl;
+  const compareKey = strippedIntl;
+  const variants = Array.from(
+    new Set([trimmed.replace(/\s+/g, ''), digits, `+${strippedIntl}`, strippedIntl])
+  ).filter(Boolean);
+
+  return {
+    canonical,
+    local: strippedIntl,
+    compareKey,
+    variants,
+    isValid: strippedIntl.length >= 8,
+  };
+}
+
+function mapRowToClient(row: any): Client {
+  const rawPhone = String(
+    row?.telephone || row?.numero_whatsapp || row?.numero || ''
+  ).trim();
+  const norm = normalizeClientPhone(rawPhone);
+  const displayPhone = norm.isValid ? norm.canonical : rawPhone;
+  return {
+    id: String(row.id),
+    nom: String(row.nom || '').trim(),
+    telephone: displayPhone,
+    numero: displayPhone,
+    numero_whatsapp: displayPhone,
+    email: row.email ? String(row.email).trim() : undefined,
+    date_inscription:
+      row.date_inscription || row.created_at || new Date().toISOString(),
+    created_at: row.created_at || row.date_inscription,
+  };
+}
+
+function resolveClientSessionUuid(rawId: string): string {
+  return isValidUuid(rawId)
+    ? rawId.trim()
+    : ensureUuid(rawId, `client::${rawId}`);
+}
+
+function persistClientSessionLocally(
+  client: Client,
+  isNewClient = false
+): void {
+  const sessionUuid = resolveClientSessionUuid(client.id);
+  authenticatedClientUuid = sessionUuid;
+
+  if (typeof window !== 'undefined') {
+    const phoneToStore =
+      client.telephone || client.numero_whatsapp || client.numero || '';
+    localStorage.setItem('client_id', sessionUuid);
+    localStorage.setItem('efa_client_id', sessionUuid);
+    localStorage.setItem('efa_client_nom', client.nom);
+    localStorage.setItem('efa_client_whatsapp', phoneToStore);
+    if (client.email) {
+      localStorage.setItem('efa_client_email', client.email);
+    } else {
+      localStorage.removeItem('efa_client_email');
+    }
+    localStorage.setItem('role', 'client');
+    localStorage.setItem('efa_garde_role', 'client');
+  }
+
+  const targetKey = normalizeClientPhone(
+    client.telephone || client.numero_whatsapp || client.numero || ''
+  ).compareKey;
+
+  memoryClients = memoryClients.filter((c) => {
+    if (c.id === client.id || resolveClientSessionUuid(c.id) === sessionUuid) {
+      return false;
+    }
+    if (targetKey) {
+      const cKey = normalizeClientPhone(
+        c.telephone || c.numero_whatsapp || c.numero || ''
+      ).compareKey;
+      if (cKey && cKey === targetKey) return false;
+    }
+    return true;
+  });
+  memoryClients.unshift(client);
+  if (isNewClient) {
+    memoryClientsCount += 1;
+  }
+  notifyChange();
+}
+
+async function fetchAllClientsForLookup(): Promise<{
+  rows: Client[];
+  fromSupabase: boolean;
+}> {
+  try {
+    const sb = getSupabaseClient();
+    if (sb) {
+      const { data, error } = await sb
+        .from('clients')
+        .select('*')
+        .order('created_at', { ascending: true });
+
+      if (!error && Array.isArray(data)) {
+        const mapped = data.map(mapRowToClient);
+        memoryClients = [...mapped].reverse();
+        memoryClientsCount = mapped.length;
+        return { rows: mapped, fromSupabase: true };
+      }
+      if (error) {
+        console.warn('[EFA GARDE] lookup clients error:', error.message);
+      }
+    }
+  } catch (err) {
+    console.warn('[EFA GARDE] lookup clients warning:', err);
+  }
+  return { rows: memoryClients, fromSupabase: false };
+}
+
+export async function findClientByPhoneInDB(
+  rawPhone: string
+): Promise<{ client: Client | null; fromSupabase: boolean }> {
+  const target = normalizeClientPhone(rawPhone);
+  if (!target.isValid) return { client: null, fromSupabase: false };
+
+  const { rows, fromSupabase } = await fetchAllClientsForLookup();
+  const matched =
+    rows.find((c) => {
+      const cKey = normalizeClientPhone(
+        c.telephone || c.numero_whatsapp || c.numero || ''
+      ).compareKey;
+      return Boolean(cKey && cKey === target.compareKey);
+    }) || null;
+
+  return { client: matched, fromSupabase };
+}
+
 /**
- * INSCRIPTION / RECONNEXION CLIENT :
- * 1) Récupère/crée auth.users.id si session/email Supabase Auth disponible
- * 2) Cherche dans public.clients WHERE telephone = numero (ou id = auth.users.id / email)
- * 3) Si existe -> SELECT nom depuis clients & reconnecte sans doublon
- * 4) Sinon -> INSERT INTO public.clients (id, nom, telephone, email, created_at)
- * 5) Sauvegarde client_id + nom + telephone dans localStorage
+ * CONNEXION CLIENT EXISTANT ("J'AI DÉJÀ UN COMPTE") :
+ * - Aucun code WhatsApp / aucun OTP
+ * - Vérifie nom (insensible à la casse, accents et espaces) + numéro normalisé dans public.clients
  */
-export async function registerClientInDB(data: {
+export async function loginExistingClientInDB(data: {
+  nom: string;
+  numero_whatsapp: string;
+}): Promise<{ ok: true; client: Client } | { ok: false; error: string }> {
+  const targetNom = normalizeClientName(data.nom);
+  const targetPhone = normalizeClientPhone(data.numero_whatsapp);
+
+  if (targetNom.length < 2 || !targetPhone.isValid) {
+    return {
+      ok: false,
+      error: 'Nom ou numéro introuvable. Vérifie ou crée un nouveau compte.',
+    };
+  }
+
+  const { rows } = await fetchAllClientsForLookup();
+  const matched = rows.find((c) => {
+    const cPhoneKey = normalizeClientPhone(
+      c.telephone || c.numero_whatsapp || c.numero || ''
+    ).compareKey;
+    const cNomKey = normalizeClientName(c.nom || '');
+    return (
+      Boolean(cPhoneKey && cPhoneKey === targetPhone.compareKey) &&
+      Boolean(cNomKey && cNomKey === targetNom)
+    );
+  });
+
+  if (!matched) {
+    return {
+      ok: false,
+      error: 'Nom ou numéro introuvable. Vérifie ou crée un nouveau compte.',
+    };
+  }
+
+  persistClientSessionLocally(matched, false);
+  return { ok: true, client: matched };
+}
+
+/**
+ * INSCRIPTION / RÉCUPÉRATION CLIENT ("JE SUIS NOUVEAU") :
+ * - Anti-doublon obligatoire : si le numéro normalisé existe déjà dans public.clients,
+ *   connecte directement au compte existant sans créer de doublon (recoveredExisting: true)
+ * - Sinon crée le compte dans public.clients et connecte directement (sans OTP)
+ */
+export async function registerNewOrRecoverClientInDB(data: {
   nom: string;
   numero_whatsapp: string;
   email?: string;
-  password?: string;
-}): Promise<Client> {
-  const cleanNom = data.nom.trim();
-  const cleanPhone = data.numero_whatsapp.trim().replace(/\s+/g, '');
+}): Promise<{ client: Client; recoveredExisting: boolean }> {
+  const cleanNom = data.nom.trim().replace(/\s+/g, ' ');
+  const phoneNorm = normalizeClientPhone(data.numero_whatsapp);
+  const cleanPhone = phoneNorm.isValid
+    ? phoneNorm.canonical
+    : data.numero_whatsapp.trim().replace(/\s+/g, '');
   const cleanEmail = data.email?.trim().toLowerCase() || '';
   const now = new Date().toISOString();
-  const fallbackId = generateUuid();
 
-  let clientId = fallbackId;
+  // 1. Anti-doublon : vérifie d'abord si ce numéro normalisé existe déjà
+  const { client: existingClient } = await findClientByPhoneInDB(cleanPhone);
+  if (existingClient) {
+    const recoveredNom = existingClient.nom?.trim() || cleanNom;
+    const recoveredEmail = existingClient.email || cleanEmail || undefined;
+    const recoveredPhone =
+      existingClient.telephone || existingClient.numero_whatsapp || cleanPhone;
+
+    try {
+      const sb = getSupabaseClient();
+      if (sb) {
+        const patchFields: Record<string, any> = {};
+        if (!existingClient.nom?.trim() && cleanNom) patchFields.nom = cleanNom;
+        if (!existingClient.email && cleanEmail) patchFields.email = cleanEmail;
+        if (Object.keys(patchFields).length > 0) {
+          await sb
+            .from('clients')
+            .update(patchFields)
+            .eq('id', existingClient.id);
+        }
+      }
+    } catch {
+      // Non bloquant
+    }
+
+    const recoveredObj: Client = {
+      ...existingClient,
+      nom: recoveredNom,
+      telephone: recoveredPhone,
+      numero: recoveredPhone,
+      numero_whatsapp: recoveredPhone,
+      email: recoveredEmail,
+    };
+    persistClientSessionLocally(recoveredObj, false);
+    return { client: recoveredObj, recoveredExisting: true };
+  }
+
+  // 2. Nouveau numéro -> Création du compte unique dans public.clients
+  const targetId = generateUuid();
+  let clientId = targetId;
   let finalNom = cleanNom;
   let finalPhone = cleanPhone;
   let finalEmail: string | undefined = cleanEmail || undefined;
   let finalDate = now;
   let isNewClient = false;
+  let recoveredOnRace = false;
 
   try {
     const sb = getSupabaseClient();
     if (sb) {
-      // 0. Vérifie / obtient auth.users.id via Supabase Auth
-      let authUserId: string | null = null;
-      try {
-        const { data: userRes } = await sb.auth.getUser();
-        if (userRes?.user?.id) {
-          authUserId = userRes.user.id;
-        } else if (cleanEmail) {
-          const authPassword =
-            data.password && data.password.length >= 6
-              ? data.password
-              : `EfaClient#${cleanPhone.slice(-6)}!2026`;
-          const { data: signUpRes, error: signUpErr } = await sb.auth.signUp({
-            email: cleanEmail,
-            password: authPassword,
-            options: {
-              data: { nom: cleanNom, telephone: cleanPhone, role: 'client' },
-            },
-          });
-          if (!signUpErr && signUpRes?.user?.id) {
-            authUserId = signUpRes.user.id;
-          } else {
-            const { data: signInRes } = await sb.auth.signInWithPassword({
-              email: cleanEmail,
-              password: authPassword,
-            });
-            if (signInRes?.user?.id) {
-              authUserId = signInRes.user.id;
-            }
-          }
-        } else if (typeof (sb.auth as any).signInAnonymously === 'function') {
-          const { data: anonRes } = await (sb.auth as any).signInAnonymously({
-            options: {
-              data: { nom: cleanNom, telephone: cleanPhone, role: 'client' },
-            },
-          });
-          if (anonRes?.user?.id) {
-            authUserId = anonRes.user.id;
-          }
-        }
-      } catch {
-        // Supabase Auth optionnel si désactivé : on continue avec UUID / row DB
-      }
+      const insertPayload: Record<string, any> = {
+        id: targetId,
+        nom: cleanNom,
+        telephone: cleanPhone,
+        numero_whatsapp: cleanPhone,
+        email: cleanEmail || null,
+        created_at: now,
+      };
 
-      let existingClient: any = null;
-
-      // 1. Cherche d'abord dans clients WHERE telephone = numero
-      const { data: byTel, error: byTelErr } = await sb
+      const { data: insertedRow, error: insertErr } = await sb
         .from('clients')
-        .select('id, nom, telephone, numero, numero_whatsapp, email, date_inscription, created_at')
-        .eq('telephone', cleanPhone)
-        .limit(1)
+        .insert([insertPayload])
+        .select('*')
         .maybeSingle();
 
-      if (!byTelErr && byTel) {
-        existingClient = byTel;
-      } else {
-        // Fallback compatibilité si anciennes lignes enregistrées sous numero / numero_whatsapp / email / id
-        const orFilters = [`numero.eq.${cleanPhone}`, `numero_whatsapp.eq.${cleanPhone}`];
-        if (cleanEmail) orFilters.push(`email.eq.${cleanEmail}`);
-        if (authUserId) orFilters.push(`id.eq.${authUserId}`);
-
-        const { data: byAlt } = await sb
+      if (!insertErr && insertedRow) {
+        const mapped = mapRowToClient(insertedRow);
+        clientId = mapped.id;
+        finalNom = mapped.nom || cleanNom;
+        finalPhone = mapped.telephone || cleanPhone;
+        finalEmail = mapped.email || cleanEmail || undefined;
+        finalDate = mapped.created_at || mapped.date_inscription || now;
+        isNewClient = true;
+      } else if (
+        insertErr &&
+        (insertErr.code === '23505' ||
+          insertErr.message?.toLowerCase().includes('duplicate'))
+      ) {
+        const { client: existingAfterRace } = await findClientByPhoneInDB(cleanPhone);
+        if (existingAfterRace) {
+          persistClientSessionLocally(existingAfterRace, false);
+          return { client: existingAfterRace, recoveredExisting: true };
+        }
+        recoveredOnRace = true;
+      } else if (insertErr) {
+        // Fallback schéma legacy (si colonne telephone ou email absente)
+        const legacyPayload: Record<string, any> = {
+          id: targetId,
+          nom: cleanNom,
+          numero_whatsapp: cleanPhone,
+          date_inscription: now,
+          created_at: now,
+        };
+        if (!insertErr.message?.toLowerCase().includes('telephone')) {
+          legacyPayload.telephone = cleanPhone;
+        }
+        if (!insertErr.message?.toLowerCase().includes('email') && cleanEmail) {
+          legacyPayload.email = cleanEmail;
+        }
+        const { data: legacyInserted, error: legacyErr } = await sb
           .from('clients')
-          .select('id, nom, telephone, numero, numero_whatsapp, email, date_inscription, created_at')
-          .or(orFilters.join(','))
-          .limit(1)
+          .insert([legacyPayload])
+          .select('*')
           .maybeSingle();
-        if (byAlt) {
-          existingClient = byAlt;
+
+        if (!legacyErr && legacyInserted) {
+          const mapped = mapRowToClient(legacyInserted);
+          clientId = mapped.id;
+          finalNom = mapped.nom || cleanNom;
+          finalPhone = mapped.telephone || cleanPhone;
+          isNewClient = true;
+        } else if (legacyErr) {
+          console.warn('[EFA GARDE] INSERT clients:', legacyErr.message);
         }
       }
 
-      if (existingClient) {
-        // 2. Client déjà existant -> SELECT nom depuis clients & Reconnexion sans doublon
-        clientId = String(existingClient.id);
-        finalNom =
-          (existingClient.nom && String(existingClient.nom).trim()) || cleanNom;
-        finalPhone =
-          existingClient.telephone ||
-          existingClient.numero_whatsapp ||
-          existingClient.numero ||
-          cleanPhone;
-        finalEmail = existingClient.email || cleanEmail || undefined;
-        finalDate =
-          existingClient.created_at || existingClient.date_inscription || now;
-
-        // Si le nom saisi diffère d'une ancienne ligne sans nom ou si email ajouté, on met à jour
-        const patchFields: Record<string, any> = {};
-        if (!existingClient.nom && cleanNom) patchFields.nom = cleanNom;
-        if (!existingClient.telephone && cleanPhone) patchFields.telephone = cleanPhone;
-        if (!existingClient.email && cleanEmail) patchFields.email = cleanEmail;
-        if (Object.keys(patchFields).length > 0) {
-          await sb.from('clients').update(patchFields).eq('id', clientId);
-        }
-      } else {
-        // 3. Nouveau client -> INSERT INTO clients (id = auth.users.id ?? uuid, nom, telephone, email, created_at)
-        const targetId = authUserId || fallbackId;
-        const insertPayload: Record<string, any> = {
-          id: targetId,
-          nom: cleanNom,
-          telephone: cleanPhone,
-          email: cleanEmail || null,
-          created_at: now,
-        };
-
-        const { data: insertedRow, error: insertErr } = await sb
-          .from('clients')
-          .insert([insertPayload])
-          .select('id, nom, telephone, numero, numero_whatsapp, email, date_inscription, created_at')
-          .maybeSingle();
-
-        if (!insertErr && insertedRow) {
-          clientId = String(insertedRow.id);
-          finalNom = (insertedRow.nom && String(insertedRow.nom).trim()) || cleanNom;
-          finalPhone =
-            insertedRow.telephone ||
-            insertedRow.numero_whatsapp ||
-            insertedRow.numero ||
-            cleanPhone;
-          finalEmail = insertedRow.email || cleanEmail || undefined;
-          finalDate =
-            insertedRow.created_at || insertedRow.date_inscription || now;
-          isNewClient = true;
-        } else if (
-          insertErr &&
-          (insertErr.code === '23505' ||
-            insertErr.message?.toLowerCase().includes('duplicate'))
-        ) {
-          // Concurrence / unicité -> récupère la ligne existante sans doublon
-          const { data: existingAfterRace } = await sb
-            .from('clients')
-            .select('id, nom, telephone, numero, numero_whatsapp, email, date_inscription, created_at')
-            .eq('telephone', cleanPhone)
-            .limit(1)
-            .maybeSingle();
-          if (existingAfterRace) {
-            clientId = String(existingAfterRace.id);
-            finalNom =
-              (existingAfterRace.nom && String(existingAfterRace.nom).trim()) ||
-              cleanNom;
-            finalPhone =
-              existingAfterRace.telephone ||
-              existingAfterRace.numero_whatsapp ||
-              existingAfterRace.numero ||
-              cleanPhone;
-            finalEmail = existingAfterRace.email || cleanEmail || undefined;
-            finalDate =
-              existingAfterRace.created_at ||
-              existingAfterRace.date_inscription ||
-              now;
-          }
-        } else if (insertErr) {
-          // Fallback schéma legacy (si colonne numero_whatsapp NOT NULL ou email absent)
-          const legacyPayload: Record<string, any> = {
-            id: targetId,
-            nom: cleanNom,
-            numero: cleanPhone,
-            numero_whatsapp: cleanPhone,
-            date_inscription: now,
-            created_at: now,
-            updated_at: now,
-          };
-          if (!insertErr.message?.toLowerCase().includes('telephone')) {
-            legacyPayload.telephone = cleanPhone;
-          }
-          if (!insertErr.message?.toLowerCase().includes('email') && cleanEmail) {
-            legacyPayload.email = cleanEmail;
-          }
-          const { data: legacyInserted, error: legacyErr } = await sb
-            .from('clients')
-            .insert([legacyPayload])
-            .select()
-            .maybeSingle();
-
-          if (!legacyErr && legacyInserted) {
-            clientId = String(legacyInserted.id);
-            finalNom = (legacyInserted.nom && String(legacyInserted.nom).trim()) || cleanNom;
-            isNewClient = true;
-          } else if (legacyErr) {
-            console.warn('[EFA GARDE] INSERT clients:', legacyErr.message);
-          }
-        }
-
-        if (isNewClient) {
-          await registerUserInDB({
-            auth_user_id: authUserId,
-            email: finalEmail || null,
-            nom: finalNom,
-            role: 'client',
-            telephone: finalPhone,
-          });
-        }
+      if (isNewClient) {
+        await registerUserInDB({
+          auth_user_id: isValidUuid(clientId) ? clientId : null,
+          email: finalEmail || null,
+          nom: finalNom,
+          role: 'client',
+          telephone: finalPhone,
+        });
       }
     }
   } catch (err) {
-    console.warn('[EFA] registerClientInDB Supabase warning:', err);
+    console.warn('[EFA] registerNewOrRecoverClientInDB Supabase warning:', err);
   }
 
   const clientObj: Client = {
@@ -1969,28 +2114,22 @@ export async function registerClientInDB(data: {
     created_at: finalDate,
   };
 
-  // 4. Sauvegarde client_id + nom + telephone dans localStorage
-  localStorage.setItem('client_id', clientId);
-  localStorage.setItem('efa_client_id', clientId);
-  localStorage.setItem('efa_client_nom', finalNom);
-  localStorage.setItem('efa_client_whatsapp', finalPhone);
-  if (finalEmail) {
-    localStorage.setItem('efa_client_email', finalEmail);
-  }
+  persistClientSessionLocally(clientObj, isNewClient);
+  return { client: clientObj, recoveredExisting: recoveredOnRace };
+}
 
-  memoryClients = memoryClients.filter(
-    (c) =>
-      c.id !== clientId &&
-      c.telephone !== finalPhone &&
-      c.numero_whatsapp !== finalPhone
-  );
-  memoryClients.unshift(clientObj);
-  if (isNewClient) {
-    memoryClientsCount += 1;
-  }
-
-  notifyChange();
-  return clientObj;
+export async function registerClientInDB(data: {
+  nom: string;
+  numero_whatsapp: string;
+  email?: string;
+  password?: string;
+}): Promise<Client> {
+  const res = await registerNewOrRecoverClientInDB({
+    nom: data.nom,
+    numero_whatsapp: data.numero_whatsapp,
+    email: data.email,
+  });
+  return res.client;
 }
 
 /**
@@ -2030,10 +2169,21 @@ export function getOrCreateClientId(): string {
 }
 
 /**
- * Retourne le vrai UUID Supabase Auth (`auth.users.id`) si le client est connecté,
- * ou un UUID valide généré par `crypto.randomUUID()` pour un invité (jamais `client-xxx`).
+ * Retourne l'UUID persistant du client connecté (d'abord session client stockée,
+ * puis Supabase Auth si disponible, sinon UUID v4 généré).
  */
 export async function resolveClientUuid(): Promise<string> {
+  if (typeof window !== 'undefined') {
+    const storedRole =
+      localStorage.getItem('efa_garde_role') || localStorage.getItem('role');
+    const storedCid =
+      localStorage.getItem('client_id') || localStorage.getItem('efa_client_id');
+    if (storedRole === 'client' && isValidUuid(storedCid)) {
+      authenticatedClientUuid = storedCid.trim();
+      return authenticatedClientUuid;
+    }
+  }
+
   try {
     const sb = getSupabaseClient();
     if (sb) {
