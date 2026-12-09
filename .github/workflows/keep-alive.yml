@@ -1,0 +1,45 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    - cron: '0 */12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keep-alive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - name: Ping Supabase health endpoint
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::warning::Secrets SUPABASE_URL ou SUPABASE_ANON_KEY manquants dans GitHub Secrets."
+            exit 0
+          fi
+
+          BASE_URL="${SUPABASE_URL%/}"
+          RESPONSE=$(curl -sS --max-time 15 -w "\n%{http_code}" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+            "${BASE_URL}/rest/v1/pharmacies?select=id&limit=1" 2>&1) || CURL_EXIT=$?
+
+          if [ -n "${CURL_EXIT:-}" ] && [ "$CURL_EXIT" -ne 0 ]; then
+            echo "::warning::Echec requete ping Supabase (curl exit ${CURL_EXIT}): ${RESPONSE}"
+            exit 0
+          fi
+
+          HTTP_CODE=$(printf '%s\n' "$RESPONSE" | tail -n 1)
+          BODY=$(printf '%s\n' "$RESPONSE" | sed '$d')
+
+          if [ "$HTTP_CODE" -ge 200 ] && [ "$HTTP_CODE" -lt 300 ]; then
+            echo "Ping Supabase OK (HTTP ${HTTP_CODE})"
+          else
+            echo "::warning::Erreur ping Supabase (HTTP ${HTTP_CODE}): ${BODY}"
+          fi
