@@ -6,6 +6,7 @@ import {
   addPendingPharmacy,
   loadPharmacies,
   fetchPharmacies,
+  isPharmacyChatSubscriptionActive,
 } from '../services/store';
 import { PharmaciePending, Pharmacie } from '../types';
 import { ActivateSubscriptionModal } from '../components/ActivateSubscriptionModal';
@@ -390,6 +391,22 @@ export const AdminPharmaciesPage: React.FC<AdminPharmaciesPageProps> = ({
                             ? 'REFUSÉE ✕'
                             : 'EN ATTENTE DE VÉRIFICATION'}
                         </span>
+
+                        {(() => {
+                          const linked = allPharmacies.find((ph) => ph.id === p.id);
+                          const isChatActive = isPharmacyChatSubscriptionActive(linked);
+                          return linked ? (
+                            <span
+                              className={`text-[11px] font-black px-2.5 py-0.5 rounded-full border ${
+                                isChatActive
+                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                  : 'bg-slate-800 text-amber-300 border-amber-500/40'
+                              }`}
+                            >
+                              {isChatActive ? 'ACTIVE' : 'AFFICHAGE SIMPLE'}
+                            </span>
+                          ) : null;
+                        })()}
 
                         <span className="text-[11px] text-slate-500">
                           {new Date(p.created_at).toLocaleDateString('fr-FR', {

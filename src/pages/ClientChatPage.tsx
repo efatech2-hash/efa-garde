@@ -25,6 +25,8 @@ import {
   isOwnPharmacy,
   isSelfChatAttempt,
   recordClientContact,
+  fetchPharmacyById,
+  isPharmacyChatSubscriptionActive,
 } from '../services/store';
 import { playNotificationSound } from '../services/sound';
 import { compressChatImage } from '../utils/imageCompressor';
@@ -57,6 +59,17 @@ interface ClientChatPageProps {
   pharmacieId: string;
   pharmacies: Pharmacie[];
   onBack: () => void;
+}
+
+function makeOptimisticUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
 }
 
 // Audio Player component for WhatsApp audio bubbles
@@ -172,7 +185,15 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
   pharmacies,
   onBack,
 }) => {
-  const pharmacy = pharmacies.find((p) => p.id === pharmacieId) || pharmacies[0];
+  const propPharmacy = pharmacies.find((p) => p.id === pharmacieId) || null;
+  const [fetchedPharma, setFetchedPharma] = useState<Pharmacie | null>(null);
+  const [isLoadingPharma, setIsLoadingPharma] = useState<boolean>(
+    () => !propPharmacy && Boolean(pharmacieId)
+  );
+  const pharmacy =
+    propPharmacy ||
+    (fetchedPharma && fetchedPharma.id === pharmacieId ? fetchedPharma : null);
+  const isPharmaSubActive = isPharmacyChatSubscriptionActive(pharmacy);
   const canClientChat = canPharmacyUseChat(pharmacy);
 
   // Persistent client ID (auth.users.id si connecté, sinon UUID v4 invité)
@@ -283,6 +304,42 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
       setIsRefreshing(false);
     }
   };
+
+  // Charger la pharmacie exacte par ID si absente des props (AUCUN fallback sur pharmacies[0])
+  useEffect(() => {
+    setConversation(null);
+    setMessages([]);
+    prevMessagesCountRef.current = 0;
+
+    if (!pharmacieId) {
+      setFetchedPharma(null);
+      setIsLoadingPharma(false);
+      return;
+    }
+    if (propPharmacy) {
+      setIsLoadingPharma(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingPharma(true);
+    fetchPharmacyById(pharmacieId)
+      .then((ph) => {
+        if (!cancelled) {
+          setFetchedPharma(ph);
+          setIsLoadingPharma(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setIsLoadingPharma(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pharmacieId, propPharmacy?.id]);
 
   // Initialize & resolve unique shared conversation in Supabase
   useEffect(() => {
@@ -403,7 +460,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
           }
         })
         .catch(() => {});
-    }, 4000);
+    }, 12000);
 
     return () => {
       clearInterval(poll);
@@ -447,10 +504,10 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
     if (updated) setConversation(updated);
   };
 
-  // Auto-scroll to bottom on messages update
+  // Auto-scroll to bottom on messages count change
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, isRecording, pendingPhoto]);
+  }, [messages.length, isRecording]);
 
   // Auto-grow textarea height
   const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -697,27 +754,71 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
       showToast('Vous ne pouvez pas vous écrire à vous-même');
       return;
     }
-    if (!pendingPhoto || !conversation) return;
+    if (!canClientChat) {
+      showToast(
+        !isPharmaSubActive
+          ? 'Messagerie verrouillée : pharmacie en mode Affichage Simple.'
+          : 'Chat indisponible : cette pharmacie n’est pas de garde.'
+      );
+      return;
+    }
+    if (!pendingPhoto || !conversation || !pharmacy) return;
 
-    setIsSending(true);
+    const photoToSend = pendingPhoto;
+    const captionText = photoToSend.caption.trim() || '[image]';
+    const optimisticId = makeOptimisticUuid();
+    const nowIso = new Date().toISOString();
+
+    // Fermeture instantanée de la preview & affichage optimiste type WhatsApp (0ms)
+    setPendingPhoto(null);
+    const optimisticMsg: Message = {
+      id: optimisticId,
+      conversation_id: conversation.id,
+      pharmacy_id: pharmacy.id,
+      client_id: clientId,
+      sender_id: clientId,
+      receiver_id: conversation.pharmacy_user_id || pharmacy.id,
+      sender_type: 'client',
+      sender: 'client',
+      texte: captionText,
+      type: 'image',
+      media_url: photoToSend.previewUrl,
+      delivery_status: 'sending',
+      is_read: false,
+      created_at: nowIso,
+      expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    };
+    setMessages((prev) => [...prev, optimisticMsg]);
+
     try {
-      const imageUrl = await uploadMediaToSupabase(pendingPhoto.file, 'images');
-      addMessage(conversation.id, 'client', pendingPhoto.caption.trim() || '[image]', {
+      const imageUrl = await uploadMediaToSupabase(photoToSend.file, 'images');
+      addMessage(conversation.id, 'client', captionText, {
+        idOverride: optimisticId,
+        delivery_status: 'sent',
         type: 'image',
         media_url: imageUrl,
         senderId: clientId,
-        receiverId: conversation.pharmacy_user_id || pharmacy?.id,
-        pharmacyId: pharmacy?.id,
+        receiverId: conversation.pharmacy_user_id || pharmacy.id,
+        pharmacyId: pharmacy.id,
         clientId,
       });
-
-      URL.revokeObjectURL(pendingPhoto.previewUrl);
-      setPendingPhoto(null);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === optimisticId
+            ? { ...m, media_url: imageUrl, delivery_status: 'sent' }
+            : m
+        )
+      );
+      URL.revokeObjectURL(photoToSend.previewUrl);
     } catch (err: any) {
       console.error('Erreur envoi photo:', err);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === optimisticId ? { ...m, delivery_status: 'error' } : m
+        )
+      );
+      URL.revokeObjectURL(photoToSend.previewUrl);
       if (err?.message) showToast(err.message);
-    } finally {
-      setIsSending(false);
     }
   };
 
@@ -730,6 +831,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
 
   // Bouton "Map" : ouvre Google Maps avec l'itinéraire automatique Client -> Pharmacie
   const handleOpenGoogleMapsItinerary = () => {
+    if (!pharmacy) return;
     const destLat = pharmacy.lat;
     const destLng = pharmacy.lng;
 
@@ -756,6 +858,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
 
   // Envoi de la position GPS avec gestion d'autorisation
   const handleSendLocation = () => {
+    if (!pharmacy) return;
     if (!navigator.geolocation) {
       showToast('Autorisez micro/galerie/GPS');
       return;
@@ -813,6 +916,15 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
     'Je serai là dans 15 minutes, êtes-vous ouverts ?',
   ];
 
+  if (!pharmacy && isLoadingPharma) {
+    return (
+      <div className="h-[100dvh] flex flex-col items-center justify-center bg-[#0b141a] text-slate-300 p-4 gap-3">
+        <RefreshCw className="w-6 h-6 animate-spin text-emerald-400" />
+        <p className="text-sm font-semibold">Chargement de l&apos;officine...</p>
+      </div>
+    );
+  }
+
   if (!pharmacy) {
     return (
       <div className="h-[100dvh] flex flex-col items-center justify-center bg-[#0b141a] text-slate-300 p-4">
@@ -849,8 +961,12 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
     );
   }
 
-  // Filter 24h for frontend safety
-  const visibleMessages = messages.filter((m) => !isMessageExpired(m));
+  // Isolation stricte par conversation_id + filtre 24h
+  const visibleMessages = messages.filter(
+    (m) =>
+      !isMessageExpired(m) &&
+      (!conversation?.id || m.conversation_id === conversation.id)
+  );
 
   return (
     <div className="h-[100dvh] max-h-[100dvh] w-full flex flex-col bg-[#efeae2] relative overflow-hidden font-sans pt-[60px]">
@@ -1138,7 +1254,15 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
                     isMe ? 'text-blue-200' : 'text-gray-500'
                   }`}>
                     <span>{time}</span>
-                    {isMe && <CheckCheck className="w-3.5 h-3.5 text-blue-200" />}
+                    {isMe && (
+                      m.delivery_status === 'sending' ? (
+                        <Clock className="w-3 h-3 text-blue-200 animate-pulse" />
+                      ) : m.delivery_status === 'error' ? (
+                        <AlertCircle className="w-3 h-3 text-red-300" />
+                      ) : (
+                        <CheckCheck className="w-3.5 h-3.5 text-blue-200" />
+                      )
+                    )}
                   </div>
                 </div>
               </div>
@@ -1148,12 +1272,14 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
         <div ref={messagesEndRef} />
       </div>
 
-      {/* 3. INPUT BARRE EN BAS FIXED : désactivée si is_garde=false ou !is_active */}
+      {/* 3. INPUT BARRE EN BAS FIXED : désactivée si AFFICHAGE_SIMPLE ou !is_garde */}
       <div className="fixed bottom-0 left-0 right-0 z-40 bg-[#f0f0f0] border-t border-gray-300/80 shadow-md chat-input-bar pb-safe">
         {!canClientChat ? (
           <div className="p-3 max-w-5xl mx-auto w-full flex flex-col sm:flex-row items-center justify-between gap-2 text-slate-700">
             <span className="text-xs sm:text-sm font-semibold text-center sm:text-left">
-              Le chat direct est réservé aux pharmacies de garde disposant d&apos;un abonnement actif (Standard 90.000F ou PLAN STAR).
+              {!isPharmaSubActive
+                ? "Messagerie et envoi de photos verrouillés : cette pharmacie est en mode Affichage Simple (validation Super Admin requise). Vous pouvez l'appeler ou ouvrir l'itinéraire."
+                : "Le chat direct est réservé aux pharmacies actuellement de garde et actives."}
             </span>
             <button
               type="button"

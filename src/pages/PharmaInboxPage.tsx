@@ -22,6 +22,7 @@ import {
   refreshChatAndGardes,
   subscribeChatError,
   isSelfChatAttempt,
+  isPharmacyChatSubscriptionActive,
 } from '../services/store';
 import { compressChatImage } from '../utils/imageCompressor';
 import { playNotificationSound } from '../services/sound';
@@ -57,6 +58,17 @@ interface PharmaInboxPageProps {
   pharmacies: Pharmacie[];
   activePharmaId: string;
   onSelectActivePharma?: (id: string) => void;
+}
+
+function makeOptimisticUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
 }
 
 // Audio Player component for WhatsApp audio bubbles
@@ -171,7 +183,10 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
   pharmacies,
   activePharmaId,
 }) => {
-  const currentPharma = pharmacies.find((p) => p.id === activePharmaId) || pharmacies[0];
+  const currentPharma = activePharmaId
+    ? pharmacies.find((p) => p.id === activePharmaId) || null
+    : pharmacies[0] || null;
+  const isPharmaChatActive = isPharmacyChatSubscriptionActive(currentPharma);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedConv, setSelectedConv] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -197,7 +212,6 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const [pendingPhoto, setPendingPhoto] = useState<{ file: File; previewUrl: string; caption: string } | null>(null);
-  const [isSendingPhoto, setIsSendingPhoto] = useState(false);
 
   // Audio recording
   const [isRecording, setIsRecording] = useState(false);
@@ -299,6 +313,11 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
       const updatedSelected = list.find((c) => c.id === activeId);
       if (updatedSelected) {
         setSelectedConv(updatedSelected);
+      } else {
+        setSelectedConv(null);
+        selectedConvIdRef.current = null;
+        setMessages([]);
+        prevMsgCountRef.current = 0;
       }
     }
   };
@@ -336,6 +355,10 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
   };
 
   useEffect(() => {
+    setSelectedConv(null);
+    selectedConvIdRef.current = null;
+    setMessages([]);
+    prevMsgCountRef.current = 0;
     syncLocalConvs();
     refreshFromServer();
     fetchClients().catch(() => {});
@@ -411,7 +434,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
           })
           .catch(() => {});
       }
-    }, 4000);
+    }, 12000);
 
     return () => {
       clearInterval(pollInterval);
@@ -463,6 +486,13 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
 
     if (isSelfConvForCurrentPharma(selectedConv)) {
       showToast('Vous ne pouvez pas vous écrire à vous-même');
+      return;
+    }
+
+    const isAdminThread =
+      isSuperAdminId(selectedConv.client_id) || Boolean(selectedConv.admin_id);
+    if (!isPharmaChatActive && !isAdminThread) {
+      showToast('Tchat verrouillé : votre pharmacie est en mode AFFICHAGE SIMPLE.');
       return;
     }
 
@@ -530,29 +560,72 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
   };
 
   const handleSendPhoto = async () => {
-    if (!pendingPhoto || !selectedConv) return;
+    if (!pendingPhoto || !selectedConv || !currentPharma) return;
     if (isSelfConvForCurrentPharma(selectedConv)) {
       showToast('Vous ne pouvez pas vous écrire à vous-même');
       return;
     }
-    setIsSendingPhoto(true);
+    const isAdminThread =
+      isSuperAdminId(selectedConv.client_id) || Boolean(selectedConv.admin_id);
+    if (!isPharmaChatActive && !isAdminThread) {
+      showToast('Envoi verrouillé : votre pharmacie est en mode AFFICHAGE SIMPLE.');
+      return;
+    }
+
+    const photoToSend = pendingPhoto;
+    const captionText = photoToSend.caption.trim() || '[image]';
+    const optimisticId = makeOptimisticUuid();
+    const nowIso = new Date().toISOString();
+
+    setPendingPhoto(null);
+    const optimisticMsg: Message = {
+      id: optimisticId,
+      conversation_id: selectedConv.id,
+      pharmacy_id: currentPharma.id,
+      client_id: selectedConv.admin_id || selectedConv.client_id,
+      sender_id: currentPharma.id,
+      receiver_id: selectedConv.admin_id || selectedConv.client_id,
+      sender_type: 'pharma',
+      sender: 'pharma',
+      texte: captionText,
+      type: 'image',
+      media_url: photoToSend.previewUrl,
+      delivery_status: 'sending',
+      is_read: false,
+      created_at: nowIso,
+      expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    };
+    setMessages((prev) => [...prev, optimisticMsg]);
+
     try {
-      const url = await uploadMediaToSupabase(pendingPhoto.file, 'images');
-      addMessage(selectedConv.id, 'pharma', pendingPhoto.caption.trim() || '[image]', {
+      const url = await uploadMediaToSupabase(photoToSend.file, 'images');
+      addMessage(selectedConv.id, 'pharma', captionText, {
+        idOverride: optimisticId,
+        delivery_status: 'sent',
         type: 'image',
         media_url: url,
-        senderId: currentPharma?.id,
+        senderId: currentPharma.id,
         receiverId: selectedConv.admin_id || selectedConv.client_id,
-        pharmacyId: currentPharma?.id,
+        pharmacyId: currentPharma.id,
         clientId: selectedConv.admin_id || selectedConv.client_id,
       });
-      URL.revokeObjectURL(pendingPhoto.previewUrl);
-      setPendingPhoto(null);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === optimisticId
+            ? { ...m, media_url: url, delivery_status: 'sent' }
+            : m
+        )
+      );
+      URL.revokeObjectURL(photoToSend.previewUrl);
     } catch (err: any) {
       console.error('Erreur envoi photo pharma:', err);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === optimisticId ? { ...m, delivery_status: 'error' } : m
+        )
+      );
+      URL.revokeObjectURL(photoToSend.previewUrl);
       if (err?.message) showToast(err.message);
-    } finally {
-      setIsSendingPhoto(false);
     }
   };
 
@@ -609,6 +682,12 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
             showToast('Vous ne pouvez pas vous écrire à vous-même');
             return;
           }
+          const isAdminThread =
+            isSuperAdminId(selectedConv.client_id) || Boolean(selectedConv.admin_id);
+          if (!isPharmaChatActive && !isAdminThread) {
+            showToast('Envoi verrouillé : votre pharmacie est en mode AFFICHAGE SIMPLE.');
+            return;
+          }
           const audioUrl = await uploadMediaToSupabase(audioBlob, 'audio');
           addMessage(selectedConv.id, 'pharma', '🎤 Message vocal', {
             type: 'audio',
@@ -660,7 +739,24 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
     return <div className="p-8 text-center text-slate-400">Aucune pharmacie active.</div>;
   }
 
-  const visibleMessages = messages.filter((m) => !isMessageExpired(m));
+  const threadPharmacy =
+    (selectedConv
+      ? pharmacies.find(
+          (p) => p.id === (selectedConv.pharmacy_id || selectedConv.pharmacie_id)
+        )
+      : null) || currentPharma;
+  const isAdminConvSelected = Boolean(
+    selectedConv &&
+      (isSuperAdminId(selectedConv.client_id) || selectedConv.admin_id)
+  );
+  const canReplyInThread = Boolean(
+    selectedConv && (isPharmaChatActive || isAdminConvSelected)
+  );
+  const visibleMessages = messages.filter(
+    (m) =>
+      !isMessageExpired(m) &&
+      (!selectedConv?.id || m.conversation_id === selectedConv.id)
+  );
 
   return (
     <div className="w-full h-full max-w-7xl mx-auto px-2 sm:px-4 py-2 sm:py-3 flex-1 flex flex-col min-h-0 overflow-hidden gap-2 sm:gap-3 relative">
@@ -731,6 +827,16 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Bannière statut AFFICHAGE_SIMPLE si non activé ACTIVE par Super Admin */}
+      {!isPharmaChatActive && (
+        <div className="bg-amber-500/15 border border-amber-500/40 text-amber-200 px-3 sm:px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 shrink-0">
+          <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>
+            Mode AFFICHAGE SIMPLE : la réception de photos et le tchat patients sont verrouillés jusqu&apos;à validation ACTIVE par le Super Admin.
+          </span>
+        </div>
+      )}
 
       {/* Main Inbox Container (Flex layout 100% height) */}
       <div className="flex-1 min-h-0 h-full w-full bg-slate-900 border border-slate-800 rounded-2xl shadow-xl overflow-hidden flex flex-col md:flex-row">
@@ -845,7 +951,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
                       </span>
                       <span className="hidden sm:inline text-blue-200/60">•</span>
                       <span className="text-[11px] font-bold text-white truncate max-w-[60vw] sm:max-w-none">
-                        {currentPharma.nom}
+                        {threadPharmacy.nom}
                       </span>
                     </div>
                   </div>
@@ -853,7 +959,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
 
                 <div className="flex items-center gap-2 shrink-0">
                   <span className="hidden sm:inline text-xs text-white/90 truncate font-semibold">
-                    {currentPharma.nom}
+                    {threadPharmacy.nom}
                   </span>
 
                   {/* Menu Options ... (Bloquer / Signaler) */}
@@ -949,40 +1055,56 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
                             isMe ? 'text-white border-blue-900/30' : 'text-[#111b21] border-black/5'
                           }`}
                         >
-                          {/* Photo content */}
-                          {m.type === 'image' && m.media_url && (
-                            <div className="mb-1 rounded-md overflow-hidden bg-black/5 cursor-pointer">
-                              <img
-                                src={m.media_url}
-                                alt="Photo"
-                                onClick={() => setFullViewImageUrl(m.media_url || null)}
-                                className="max-h-64 w-full object-cover rounded-md hover:opacity-95"
-                              />
-                            </div>
-                          )}
-
-                          {/* Audio voice note content */}
-                          {m.type === 'audio' && m.media_url && (
-                            <AudioBubblePlayer
-                              mediaUrl={m.media_url}
-                              duration={m.audio_duration}
-                              isMe={isMe}
-                            />
-                          )}
-
-                          {m.texte && m.texte !== '[image]' && m.texte !== '📷 Photo' && (
-                            <p className={`text-[14px] leading-relaxed break-words whitespace-pre-wrap ${
-                              isMe ? 'text-white' : 'text-[#111b21]'
-                            }`}>
-                              {m.texte}
+                          {!canReplyInThread && !isMe ? (
+                            <p className="text-xs italic text-amber-800 flex items-center gap-1.5">
+                              <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                              <span>Message / photo verrouillé (validation Super Admin requise)</span>
                             </p>
+                          ) : (
+                            <>
+                              {/* Photo content */}
+                              {m.type === 'image' && m.media_url && (
+                                <div className="mb-1 rounded-md overflow-hidden bg-black/5 cursor-pointer">
+                                  <img
+                                    src={m.media_url}
+                                    alt="Photo"
+                                    onClick={() => setFullViewImageUrl(m.media_url || null)}
+                                    className="max-h-64 w-full object-cover rounded-md hover:opacity-95"
+                                  />
+                                </div>
+                              )}
+
+                              {/* Audio voice note content */}
+                              {m.type === 'audio' && m.media_url && (
+                                <AudioBubblePlayer
+                                  mediaUrl={m.media_url}
+                                  duration={m.audio_duration}
+                                  isMe={isMe}
+                                />
+                              )}
+
+                              {m.texte && m.texte !== '[image]' && m.texte !== '📷 Photo' && (
+                                <p className={`text-[14px] leading-relaxed break-words whitespace-pre-wrap ${
+                                  isMe ? 'text-white' : 'text-[#111b21]'
+                                }`}>
+                                  {m.texte}
+                                </p>
+                              )}
+                            </>
                           )}
 
                           <div className={`flex items-center justify-end gap-1 text-[10px] mt-1 select-none ${
                             isMe ? 'text-blue-200' : 'text-gray-500'
                           }`}>
                             <span>{time}</span>
-                            {isMe && <CheckCheck className="w-3.5 h-3.5 text-blue-200" />}
+                            {isMe &&
+                              (m.delivery_status === 'sending' ? (
+                                <Clock className="w-3.5 h-3.5 text-blue-200 animate-pulse" />
+                              ) : m.delivery_status === 'error' ? (
+                                <AlertCircle className="w-3.5 h-3.5 text-red-300" />
+                              ) : (
+                                <CheckCheck className="w-3.5 h-3.5 text-blue-200" />
+                              ))}
                           </div>
                         </div>
                       </div>
@@ -993,7 +1115,16 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
               </div>
 
               {/* Quick Reply Presets or Blocked Banner */}
-              {selectedConv?.is_blocked ? (
+              {!canReplyInThread ? (
+                <div className="p-3 sm:p-4 bg-amber-50 border-t border-amber-200">
+                  <div className="bg-amber-100/80 border border-amber-300 rounded-2xl p-3 sm:p-4 flex items-center justify-center gap-2 text-amber-900 text-xs sm:text-sm font-semibold text-center">
+                    <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>
+                      Messagerie et réception photos verrouillées (statut AFFICHAGE SIMPLE — validation Super Admin requise).
+                    </span>
+                  </div>
+                </div>
+              ) : selectedConv?.is_blocked ? (
                 <div className="p-3 sm:p-4 bg-slate-100 border-t border-gray-300">
                   {selectedConv.blocked_by_type === 'pharmacy' ? (
                     <div className="bg-slate-200 border border-slate-300 rounded-2xl p-3 sm:p-4 flex items-center justify-between gap-3 text-slate-800 shadow-inner">
@@ -1186,7 +1317,6 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
             />
             <button
               onClick={handleSendPhoto}
-              disabled={isSendingPhoto}
               className="px-4 py-2 bg-[#0A3D8F] hover:bg-[#082f6e] text-white rounded-lg text-xs font-bold"
             >
               Envoyer

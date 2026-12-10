@@ -1,6 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Pharmacie } from '../types';
-import { subscribeToStore, loadPharmacies, getSupabaseClient } from '../services/store';
+import {
+  subscribeToStore,
+  loadPharmacies,
+  getSupabaseClient,
+  isPharmacyChatSubscriptionActive,
+} from '../services/store';
 import {
   Clock,
   Star,
@@ -215,15 +220,26 @@ export const SubscriptionCountdown: React.FC<SubscriptionCountdownProps> = ({
           </div>
         </div>
 
-        <span
-          className={`font-mono text-[10px] font-black uppercase px-2.5 py-1 rounded-full border ${
-            isPop
-              ? 'bg-yellow-500/20 text-yellow-300 border-yellow-400/40 shadow-xs'
-              : 'bg-slate-800 text-slate-300 border-slate-700'
-          }`}
-        >
-          {isPop ? '⭐ PLAN STAR' : 'STANDARD'}
-        </span>
+        <div className="flex items-center gap-1.5 flex-wrap justify-end">
+          <span
+            className={`font-mono text-[10px] font-black uppercase px-2.5 py-1 rounded-full border ${
+              isPharmacyChatSubscriptionActive(currentPharma)
+                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                : 'bg-slate-800 text-amber-300 border-amber-500/40'
+            }`}
+          >
+            {isPharmacyChatSubscriptionActive(currentPharma) ? 'ACTIVE' : 'AFFICHAGE SIMPLE'}
+          </span>
+          <span
+            className={`font-mono text-[10px] font-black uppercase px-2.5 py-1 rounded-full border ${
+              isPop
+                ? 'bg-yellow-500/20 text-yellow-300 border-yellow-400/40 shadow-xs'
+                : 'bg-slate-800 text-slate-300 border-slate-700'
+            }`}
+          >
+            {isPop ? '⭐ PLAN STAR' : 'STANDARD'}
+          </span>
+        </div>
       </div>
 
       {/* 2. Privilège Tête de liste si POPULAIRE */}

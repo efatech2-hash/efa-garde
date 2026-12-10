@@ -48,6 +48,7 @@ export function clearSession(): void {
     localStorage.removeItem('efa_garde_role');
     localStorage.removeItem('pharma_id');
     localStorage.removeItem('is_super_admin');
+    localStorage.removeItem('super_admin_token');
     localStorage.removeItem('efa_active_pharma_id');
     sessionStorage.clear();
     // Invalider également la session Supabase côté serveur

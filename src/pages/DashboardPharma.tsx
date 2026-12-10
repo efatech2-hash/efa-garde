@@ -16,6 +16,7 @@ import {
   fetchPharmacyById,
   fetchApprovedPharmacies,
   getSupabaseClient,
+  isPharmacyChatSubscriptionActive,
 } from '../services/store';
 import { getSession } from '../lib/auth';
 import { PharmaLayout } from '../components/PharmaLayout';
@@ -179,7 +180,10 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
             window.location.href = redirectUrl;
           }, 1000);
         } else {
-          setPaymentNotice15000(data?.message || 'Abonnement 15.000 FCFA activé avec succès !');
+          setPaymentNotice15000(
+            data?.message ||
+              'Demande enregistrée. L’activation (ACTIVE) sera validée manuellement par le Super Admin après confirmation.'
+          );
           setPharmacies(loadPharmacies());
           onRefresh();
         }
@@ -473,6 +477,21 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
                 }`}
               />
               {currentPharma.is_online ? 'EN LIGNE (DE GARDE)' : 'HORS GARDE'}
+            </span>
+
+            <span
+              className={`px-3 py-1.5 rounded-full text-[11px] font-black border ${
+                isPharmacyChatSubscriptionActive(currentPharma)
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+              }`}
+              title={
+                isPharmacyChatSubscriptionActive(currentPharma)
+                  ? 'Messagerie et réception de photos activées'
+                  : 'Mode Affichage Simple : chat et réception de photos verrouillés'
+              }
+            >
+              {isPharmacyChatSubscriptionActive(currentPharma) ? 'ACTIVE' : 'AFFICHAGE SIMPLE'}
             </span>
           </div>
         </div>

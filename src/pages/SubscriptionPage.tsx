@@ -1,6 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { Pharmacie, Abonnement } from '../types';
-import { fetchAbonnements, updatePharmacyPlan } from '../services/store';
+import {
+  fetchAbonnements,
+  isPharmacyChatSubscriptionActive,
+  updatePharmacyPlan,
+} from '../services/store';
 import { SubscriptionCountdown } from '../components/SubscriptionCountdown';
 import {
   Star,
@@ -68,7 +72,7 @@ export const SubscriptionPage: React.FC<SubscriptionPageProps> = ({
         <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
           <span className="text-xs text-slate-400 font-medium">Officine :</span>
           <span className="bg-slate-800 text-emerald-400 text-xs font-bold px-3 py-1.5 rounded-xl border border-slate-700">
-            {pharmaName} (Plan actuel : {currentPlan.toUpperCase()})
+            {pharmaName} (Statut : {isPharmacyChatSubscriptionActive(currentPharma) ? 'ACTIVE' : 'AFFICHAGE SIMPLE'} • {currentPlan.toUpperCase()})
           </span>
           {abonnements.length === 0 && (
             <span className="text-[11px] text-slate-400">

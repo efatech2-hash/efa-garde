@@ -45,6 +45,9 @@ import {
   getPubStatus,
   getTodayDateStr,
   uploadMediaToSupabase,
+  createPharmacySuperAdmin,
+  setPharmacySubscriptionStatusSuperAdmin,
+  isPharmacyChatSubscriptionActive,
 } from '../services/store';
 import { checkRateLimit } from '../utils/security';
 import { Logo } from '../components/Logo';
@@ -226,6 +229,17 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const [pubSaving, setPubSaving] = useState(false);
   const [pubFormError, setPubFormError] = useState<string | null>(null);
   const [confirmDeletePubId, setConfirmDeletePubId] = useState<string | null>(null);
+
+  // Création directe nouvelle pharmacie (INSERT unique UUID, statut AFFICHAGE_SIMPLE)
+  const [isAddPharmaModalOpen, setIsAddPharmaModalOpen] = useState(false);
+  const [newPharmaNom, setNewPharmaNom] = useState('');
+  const [newPharmaPhone, setNewPharmaPhone] = useState('');
+  const [newPharmaQuartier, setNewPharmaQuartier] = useState('Lomé');
+  const [newPharmaAdresse, setNewPharmaAdresse] = useState('');
+  const [newPharmaHoraires, setNewPharmaHoraires] = useState('24h/24');
+  const [newPharmaEmail, setNewPharmaEmail] = useState('');
+  const [creatingPharma, setCreatingPharma] = useState(false);
+  const [addPharmaError, setAddPharmaError] = useState<string | null>(null);
 
   const refreshSignalements = async () => {
     try {
@@ -771,7 +785,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     const daysLeft = Math.ceil((newEnd.getTime() - Date.now()) / 86400000);
     const updates: Partial<Pharmacie> = {
       is_active: true,
-      subscription_status: 'active',
+      subscription_status: 'ACTIVE',
       subscription_end_at: newEnd.toISOString(),
       subscription_end: newEnd.toISOString(),
       subscription_days_left: daysLeft,
@@ -790,6 +804,59 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     await fetchPharmacies();
     setPharmacies(loadPharmacies());
     showToast(`⏳ Abonnement prolongé de 30 jours pour "${p.nom}" (Fin : ${newEnd.toLocaleDateString('fr-FR')}).`);
+  };
+
+  // 8. Action Super Admin : Bascule manuelle ACTIVE <-> AFFICHAGE_SIMPLE
+  const handleToggleSubscriptionStatus = async (p: Pharmacie) => {
+    const currentlyActive = isPharmacyChatSubscriptionActive(p);
+    const nextStatus: 'ACTIVE' | 'AFFICHAGE_SIMPLE' = currentlyActive
+      ? 'AFFICHAGE_SIMPLE'
+      : 'ACTIVE';
+    await setPharmacySubscriptionStatusSuperAdmin(p.id, nextStatus);
+    await fetchPharmacies();
+    setPharmacies(loadPharmacies());
+    showToast(
+      nextStatus === 'ACTIVE'
+        ? `✅ "${p.nom}" passée en ACTIVE (chat & photos débloqués).`
+        : `🔒 "${p.nom}" repassée en AFFICHAGE SIMPLE (chat & photos verrouillés).`
+    );
+  };
+
+  // 9. Action Super Admin : Créer une nouvelle pharmacie (INSERT UUID unique, jamais d'écrasement)
+  const handleCreateNewPharmacy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddPharmaError(null);
+    if (!newPharmaNom.trim() || !newPharmaPhone.trim()) {
+      setAddPharmaError('Le nom et le téléphone de la pharmacie sont obligatoires.');
+      return;
+    }
+    setCreatingPharma(true);
+    try {
+      const created = await createPharmacySuperAdmin({
+        nom: newPharmaNom,
+        phone: newPharmaPhone,
+        quartier: newPharmaQuartier,
+        adresse: newPharmaAdresse,
+        horaires: newPharmaHoraires,
+        email_pro: newPharmaEmail,
+      });
+      await fetchPharmacies();
+      setPharmacies(loadPharmacies());
+      setIsAddPharmaModalOpen(false);
+      setNewPharmaNom('');
+      setNewPharmaPhone('');
+      setNewPharmaQuartier('Lomé');
+      setNewPharmaAdresse('');
+      setNewPharmaHoraires('24h/24');
+      setNewPharmaEmail('');
+      showToast(
+        `✅ Pharmacie "${created.nom}" ajoutée en AFFICHAGE SIMPLE (ID unique : ${created.id.slice(0, 8)}...)`
+      );
+    } catch (err: any) {
+      setAddPharmaError(err?.message || 'Erreur lors de la création de la pharmacie.');
+    } finally {
+      setCreatingPharma(false);
+    }
   };
 
   // Computed Stats
@@ -1537,24 +1604,37 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
 
         {/* TABLEAU : Nom | Email | Quartier | Statut (Actif/Inactif) | Fin Abonnement | Actions */}
         <div className="bg-slate-900 border border-slate-800 rounded-3xl shadow-xl overflow-hidden">
-          <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between">
+          <div className="p-4 sm:p-5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
               <span>Officines de Lomé</span>
               <span className="text-xs font-mono font-bold bg-amber-500/20 text-amber-300 px-2.5 py-0.5 rounded-full border border-amber-500/30">
                 {filteredPharmacies.length} affichée(s)
               </span>
             </h2>
-            <button
-              onClick={() => {
-                setPharmacies(loadPharmacies());
-                showToast('Liste rafraîchie');
-              }}
-              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5"
-              title="Rafraîchir les données"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Actualiser</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAddPharmaError(null);
+                  setIsAddPharmaModalOpen(true);
+                }}
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black transition-colors cursor-pointer flex items-center gap-1.5 shadow-sm"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Ajouter une pharmacie</span>
+              </button>
+              <button
+                onClick={() => {
+                  fetchPharmacies().then(() => setPharmacies(loadPharmacies())).catch(() => {});
+                  showToast('Liste rafraîchie');
+                }}
+                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5"
+                title="Rafraîchir les données"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Actualiser</span>
+              </button>
+            </div>
           </div>
 
           {filteredPharmacies.length === 0 ? (
@@ -1620,18 +1700,28 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                           </span>
                         </td>
 
-                        {/* Statut (Actif/Inactif + Plan Badge) */}
+                        {/* Statut (Actif/Inactif + Abonnement Chat + Plan Badge) */}
                         <td className="py-4 px-4">
                           <div className="flex flex-col gap-1.5 items-start">
                             {isActive ? (
                               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                                Actif
+                                Visible
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-black bg-slate-800 text-slate-400 border border-slate-700">
                                 <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
                                 Inactif
+                              </span>
+                            )}
+
+                            {isPharmacyChatSubscriptionActive(p) ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-600/25 text-emerald-300 border border-emerald-500/40">
+                                💬 ACTIVE (Chat & Photos)
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500/15 text-amber-300 border border-amber-500/40">
+                                🔒 AFFICHAGE SIMPLE
                               </span>
                             )}
 
@@ -1729,6 +1819,26 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                               title="Prolonger l'abonnement de 30 jours"
                             >
                               ⏳ Prolonger +30j
+                            </button>
+
+                            {/* BOUTON MANUEL SUPER ADMIN : ACTIVE <-> AFFICHAGE_SIMPLE */}
+                            <button
+                              type="button"
+                              onClick={() => handleToggleSubscriptionStatus(p)}
+                              className={`px-2.5 py-1.5 rounded-xl font-black text-[11px] shadow-xs transition-all cursor-pointer active:scale-95 border ${
+                                isPharmacyChatSubscriptionActive(p)
+                                  ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300'
+                                  : 'bg-emerald-600 hover:bg-emerald-500 border-emerald-500 text-white'
+                              }`}
+                              title={
+                                isPharmacyChatSubscriptionActive(p)
+                                  ? 'Repasser en AFFICHAGE SIMPLE (bloquer chat & photos)'
+                                  : 'Passer en ACTIVE (autoriser chat & photos)'
+                              }
+                            >
+                              {isPharmacyChatSubscriptionActive(p)
+                                ? '🔒 Passer AFFICHAGE SIMPLE'
+                                : '💬 Passer ACTIVE'}
                             </button>
 
                             {/* Désactiver / Réactiver toggle */}
@@ -2706,6 +2816,143 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                   className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-black text-xs cursor-pointer shadow-lg shadow-emerald-500/20"
                 >
                   {pubSaving ? 'Enregistrement...' : 'Enregistrer'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL AJOUT NOUVELLE PHARMACIE (INSERT UNIQUE, STATUT AFFICHAGE SIMPLE) */}
+      {isAddPharmaModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-500/30">
+                  <Building2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-white">
+                    Ajouter une nouvelle pharmacie
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Création avec UUID unique en mode AFFICHAGE SIMPLE.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAddPharmaModalOpen(false)}
+                className="p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {addPharmaError && (
+              <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-red-200 text-xs font-semibold">
+                {addPharmaError}
+              </div>
+            )}
+
+            <form onSubmit={handleCreateNewPharmacy} className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                  Nom de la pharmacie *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newPharmaNom}
+                  onChange={(e) => setNewPharmaNom(e.target.value)}
+                  placeholder="Ex : Pharmacie La Grâce"
+                  className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                    Téléphone *
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    value={newPharmaPhone}
+                    onChange={(e) => setNewPharmaPhone(e.target.value)}
+                    placeholder="+228 90 00 00 00"
+                    className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                    Quartier
+                  </label>
+                  <input
+                    type="text"
+                    value={newPharmaQuartier}
+                    onChange={(e) => setNewPharmaQuartier(e.target.value)}
+                    placeholder="Ex : Tokoin"
+                    className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                  Adresse
+                </label>
+                <input
+                  type="text"
+                  value={newPharmaAdresse}
+                  onChange={(e) => setNewPharmaAdresse(e.target.value)}
+                  placeholder="Rue / repère à Lomé"
+                  className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                    Horaires
+                  </label>
+                  <input
+                    type="text"
+                    value={newPharmaHoraires}
+                    onChange={(e) => setNewPharmaHoraires(e.target.value)}
+                    placeholder="24h/24"
+                    className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                    Email Pro (optionnel)
+                  </label>
+                  <input
+                    type="email"
+                    value={newPharmaEmail}
+                    onChange={(e) => setNewPharmaEmail(e.target.value)}
+                    placeholder="contact@pharmacie.tg"
+                    className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsAddPharmaModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingPharma}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-black text-xs cursor-pointer"
+                >
+                  {creatingPharma ? 'Création...' : 'Créer la pharmacie'}
                 </button>
               </div>
             </form>

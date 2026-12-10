@@ -112,16 +112,32 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
     }
 
     try {
-      // Trouver la pharmacie associée à cet email dans la liste
-      const matchedPharma = pharmacies.find(
+      // Trouver la pharmacie associée à cet email dans la liste (SANS fallback sur pharmacies[0])
+      let matchedPharma = pharmacies.find(
         (p) => p.email_pro?.toLowerCase() === cleanEmail.toLowerCase()
-      ) || pharmacies[0];
+      );
 
       const sb = getSupabaseClient();
       if (!sb) {
         setErrorMsg('Connexion Supabase non configurée dans cet environnement.');
         setLoading(false);
         return;
+      }
+
+      // Si absente du cache local, vérifier directement dans Supabase `pharmacies` par email_pro
+      if (!matchedPharma) {
+        try {
+          const { data: emailPharma } = await sb
+            .from('pharmacies')
+            .select('*')
+            .ilike('email_pro', cleanEmail)
+            .limit(1)
+            .maybeSingle();
+          if (emailPharma?.id) {
+            matchedPharma = emailPharma as Pharmacie;
+            updatePharmacySuperAdmin(emailPharma.id, emailPharma as Pharmacie);
+          }
+        } catch {}
       }
 
       // 1. Tentative de connexion directe avec Supabase Auth
@@ -132,12 +148,34 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
         });
 
       if (!signInError && signInData?.session) {
-        const assignedPharmaId =
-          signInData.user?.user_metadata?.pharmacy_id || matchedPharma?.id || 'pharma-1';
+        const metaPharmaId = signInData.user?.user_metadata?.pharmacy_id;
         let assignedPharma =
-          pharmacies.find((p) => p.id === assignedPharmaId) || matchedPharma;
+          (metaPharmaId ? pharmacies.find((p) => p.id === metaPharmaId) : undefined) ||
+          matchedPharma;
 
-        // Fetch subscription_end_at depuis DB au login
+        if (!assignedPharma && metaPharmaId) {
+          try {
+            const { data: dbByMeta } = await sb
+              .from('pharmacies')
+              .select('*')
+              .eq('id', metaPharmaId)
+              .maybeSingle();
+            if (dbByMeta?.id) {
+              assignedPharma = dbByMeta as Pharmacie;
+              updatePharmacySuperAdmin(dbByMeta.id, dbByMeta as Pharmacie);
+            }
+          } catch {}
+        }
+
+        if (!assignedPharma) {
+          setErrorMsg(
+            "Aucune officine associée à cet email. Veuillez d'abord enregistrer votre pharmacie."
+          );
+          setLoading(false);
+          return;
+        }
+
+        // Fetch subscription_end_at & statut depuis DB au login
         try {
           const { data: dbPharma } = await sb
             .from('pharmacies')
@@ -181,7 +219,16 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
         return;
       }
 
-      // 2. Si non inscrit dans Supabase auth, tentative de création
+      if (!matchedPharma) {
+        setErrorMsg(
+          signInError?.message ||
+            "Aucune officine enregistrée avec cet email. Veuillez d'abord enregistrer votre pharmacie."
+        );
+        setLoading(false);
+        return;
+      }
+
+      // 2. Si non inscrit dans Supabase auth, tentative de création associée à SA propre pharmacie
       const redirectUrl = `${window.location.origin}/pharma/dashboard?first=true`;
       const { data: signUpData, error: signUpError } =
         await sb.auth.signUp({
@@ -220,10 +267,10 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
       void registerUserInDB({
         auth_user_id: signUpData?.user?.id || null,
         email: cleanEmail,
-        nom: matchedPharma?.titulaire || matchedPharma?.nom || cleanEmail,
+        nom: matchedPharma.titulaire || matchedPharma.nom || cleanEmail,
         role: 'pharma',
-        telephone: matchedPharma?.tel || null,
-        pharmacie_id: matchedPharma?.id || null,
+        telephone: matchedPharma.tel || null,
+        pharmacie_id: matchedPharma.id,
       });
 
       setIsCheckEmail(true);
@@ -232,15 +279,26 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
       console.warn('Auth notice:', err);
       const matchedPharma = pharmacies.find(
         (p) => p.email_pro?.toLowerCase() === cleanEmail.toLowerCase()
-      ) || pharmacies[0];
-      localStorage.setItem('pharma_id', matchedPharma.id);
-      localStorage.setItem('efa_active_pharma_id', matchedPharma.id);
+      );
+      if (matchedPharma) {
+        localStorage.setItem('pharma_id', matchedPharma.id);
+        localStorage.setItem('efa_active_pharma_id', matchedPharma.id);
+      }
       setIsCheckEmail(true);
       setLoading(false);
     }
   };
 
   const handleInstantConfirmDemo = async () => {
+    const matched =
+      pharmacies.find(
+        (p) => p.email_pro?.toLowerCase() === email.trim().toLowerCase()
+      ) || selectedPharma;
+    if (!matched) {
+      setErrorMsg("Aucune officine disponible pour cette session.");
+      return;
+    }
+
     // Fetch subscription_end_at depuis DB au login
     try {
       const sb = getSupabaseClient();
@@ -248,7 +306,7 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
         const { data: dbPharma } = await sb
           .from('pharmacies')
           .select('*')
-          .eq('id', selectedPharma.id)
+          .eq('id', matched.id)
           .maybeSingle();
 
         if (dbPharma) {
@@ -261,18 +319,18 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
 
     localStorage.setItem('role', 'pharma');
     localStorage.setItem('efa_garde_role', 'pharma');
-    localStorage.setItem('pharma_id', selectedPharma.id);
-    localStorage.setItem('efa_active_pharma_id', selectedPharma.id);
+    localStorage.setItem('pharma_id', matched.id);
+    localStorage.setItem('efa_active_pharma_id', matched.id);
 
     setSession({
       role: 'pharma_active',
-      pharmaId: selectedPharma.id,
-      pharmacieNom: selectedPharma.nom,
+      pharmaId: matched.id,
+      pharmacieNom: matched.nom,
       email: email.trim() || 'pharmacien@lomemed.tg',
       createdAt: new Date().toISOString(),
     });
 
-    onSuccess(selectedPharma.id);
+    onSuccess(matched.id);
   };
 
   const handleRegisterSuccess = (_newPharma: Pharmacie) => {

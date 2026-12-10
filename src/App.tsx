@@ -146,7 +146,10 @@ export default function App() {
     return getRouteFromLocation();
   });
 
-  const [chatPharmaId, setChatPharmaId] = useState<string>('pharma-1');
+  const [chatPharmaId, setChatPharmaId] = useState<string>(() => {
+    const initial = getRouteFromLocation();
+    return initial.startsWith('/chat/') ? initial.replace('/chat/', '') : '';
+  });
 
   const navigateTo = (path: string) => {
     const cleanPath = normalizePath(path);
@@ -160,13 +163,39 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Active Pharmacie & Role Resolver
-  const activePharma =
-    pharmacies.find((p) => p.id === activePharmaId) || pharmacies[0];
+  const storedRole = (
+    localStorage.getItem('efa_garde_role') ||
+    localStorage.getItem('role') ||
+    session?.role ||
+    ''
+  ).toLowerCase();
 
-  // Auto-aligne activePharmaId vers une vraie pharmacie Supabase (évite de rester sur 'pharma-1')
+  const isClientUser = storedRole === 'client';
+
+  const isPharmaUser =
+    !isClientUser &&
+    (storedRole === 'pharma' ||
+      storedRole === 'pharmacien' ||
+      storedRole === 'pharmacy' ||
+      session?.role === 'pharma' ||
+      session?.role === 'pharma_active' ||
+      session?.role === 'pharma_pending');
+
+  const isSuperAdminUser =
+    !isClientUser &&
+    Boolean(
+      localStorage.getItem('super_admin_token') ||
+        localStorage.getItem('is_super_admin') === 'true'
+    );
+
+  // Active Pharmacie & Role Resolver
+  const activePharma = isPharmaUser
+    ? pharmacies.find((p) => p.id === activePharmaId)
+    : undefined;
+
+  // Auto-aligne activePharmaId vers une vraie pharmacie Supabase (uniquement en session pharmacien)
   useEffect(() => {
-    if (pharmacies.length === 0) return;
+    if (!isPharmaUser || pharmacies.length === 0) return;
     const isMatched = pharmacies.some((p) => p.id === activePharmaId);
     if (!isMatched) {
       const sess = getSession();
@@ -180,33 +209,19 @@ export default function App() {
               p.email_pro.toLowerCase() === sess.email?.toLowerCase()
           )
         : undefined;
-      const resolved = bySessionId || byEmail || pharmacies[0];
+      const resolved = bySessionId || byEmail;
       if (resolved?.id) {
         setActivePharmaId(resolved.id);
         localStorage.setItem('pharma_id', resolved.id);
         localStorage.setItem('efa_active_pharma_id', resolved.id);
       }
     }
-  }, [pharmacies, activePharmaId]);
-
-  const storedRole =
-    localStorage.getItem('efa_garde_role') ||
-    localStorage.getItem('role') ||
-    session?.role;
-
-  const isPharmaUser =
-    storedRole === 'pharma' ||
-    session?.role === 'pharma' ||
-    session?.role === 'pharma_active' ||
-    session?.role === 'pharma_pending';
-
-  const isSuperAdminUser = Boolean(
-    localStorage.getItem('super_admin_token') ||
-    localStorage.getItem('is_super_admin') === 'true'
-  );
+  }, [isPharmaUser, pharmacies, activePharmaId]);
 
   const userRole: 'client' | 'pharma' | 'pharma_active' | 'pharma_pending' =
-    session?.role === 'pharma_pending'
+    isClientUser
+      ? 'client'
+      : session?.role === 'pharma_pending'
       ? 'pharma_pending'
       : isPharmaUser
       ? 'pharma_active'
@@ -292,10 +307,10 @@ export default function App() {
 
     if (isPharmaRestrictedRoute && !isPharmaUser) {
       navigateTo('/pharma/login');
-    } else if (isStatsRoute && !isPharmaUser && !isSuperAdminUser) {
-      navigateTo('/pharma/login');
+    } else if (isStatsRoute && (isClientUser || (!isPharmaUser && !isSuperAdminUser))) {
+      navigateTo(isClientUser ? '/client' : '/pharma/login');
     }
-  }, [currentPath, isPharmaUser, isSuperAdminUser]);
+  }, [currentPath, isClientUser, isPharmaUser, isSuperAdminUser]);
 
   // SECURITE : /enregistrer-pharmacie bloqué si pas de token paiement 25k valide (redirect /paiement-inscription)
   useEffect(() => {
@@ -367,8 +382,7 @@ export default function App() {
       localStorage.setItem('efa_garde_role', 'pharma');
       localStorage.setItem('pharma_id', targetPharmaId);
 
-      const targetPharma =
-        pharmacies.find((p) => p.id === targetPharmaId) || pharmacies[0];
+      const targetPharma = pharmacies.find((p) => p.id === targetPharmaId);
 
       const newSession = {
         role: 'pharma_active' as const,
@@ -460,6 +474,10 @@ export default function App() {
 
     if (existingNom && existingPhone) {
       // Déjà inscrit : entrée directe sans ressaisir
+      localStorage.removeItem('pharma_id');
+      localStorage.removeItem('efa_active_pharma_id');
+      localStorage.removeItem('is_super_admin');
+      localStorage.removeItem('super_admin_token');
       localStorage.setItem('role', 'client');
       localStorage.setItem('efa_garde_role', 'client');
       const s = {
@@ -763,6 +781,7 @@ export default function App() {
   } else if (currentPath.startsWith('/chat')) {
     content = (
       <ClientChatPage
+        key={chatPharmaId}
         pharmacieId={chatPharmaId}
         pharmacies={pharmacies}
         onBack={() => navigateTo('/client')}
@@ -816,13 +835,22 @@ export default function App() {
     currentPath === '/stats' ||
     currentPath === '/statistiques'
   ) {
-    if (isPharmaUser || isSuperAdminUser) {
+    if (!isClientUser && (isPharmaUser || isSuperAdminUser)) {
       content = (
         <PharmaStatsPage
           pharmacies={pharmacies}
           activePharmaId={activePharmaId}
           onSelectActivePharma={handleSelectActivePharma}
           onNavigate={navigateTo}
+        />
+      );
+    } else if (isClientUser) {
+      setTimeout(() => navigateTo('/client'), 0);
+      content = (
+        <Map
+          pharmacies={pharmacies}
+          onOpenChat={(id) => navigateTo(`/chat/${id}`)}
+          onRefresh={() => setPharmacies(loadAllPharmaciesWithPending())}
         />
       );
     } else {
@@ -957,8 +985,8 @@ export default function App() {
               {/* Bouton PWA Installer l'application (masqué si déjà installée) */}
               <PWAInstallButton />
 
-              {/* BOUTON STATISTIQUES PHARMA */}
-              {(isPharmaUser || isSuperAdminUser) && (
+              {/* BOUTON STATISTIQUES PHARMA - STRICTEMENT PHARMACIEN */}
+              {isPharmaUser && (
                 <button
                   type="button"
                   onClick={() => navigateTo('/statistiques')}
