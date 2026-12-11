@@ -24,7 +24,7 @@ import {
   isValidSupabaseCredentials,
   isNetworkFetchError,
 } from '../lib/supabase.ts';
-import { validateUploadedFile } from '../utils/security';
+import { validateUploadedFile, hashPasswordClient } from '../utils/security';
 
 /* =========================================================
    EFA GARDE - STORE 100% SUPABASE SANS LOCALSTORAGE DONNÉES
@@ -543,8 +543,9 @@ function normalizePharmacyRow(p: any): Pharmacie {
   const phone = String(p.phone || p.tel || '');
   const lat = parseCoord(p.lat ?? p.latitude, 6.1319);
   const lng = parseCoord(p.lng ?? p.longitude, 1.2228);
+  const { mot_de_passe: _omitPassword, ...safeRow } = p || {};
   return {
-    ...p,
+    ...safeRow,
     nom: p.nom || 'Pharmacie',
     tel: phone,
     phone,
@@ -911,8 +912,6 @@ export async function fetchApprovedPharmacies(): Promise<Pharmacie[]> {
         );
         const sorted = sortPharmaciesPriority(enriched);
 
-        console.log(sorted);
-
         // Préserve les inactives déjà en mémoire pour l'admin
         const inactiveOrOther = memoryPharmacies.filter((p) => p.is_active === false);
         memoryPharmacies = sortPharmaciesPriority([...sorted, ...inactiveOrOther]);
@@ -923,9 +922,7 @@ export async function fetchApprovedPharmacies(): Promise<Pharmacie[]> {
   } catch (err) {
     console.warn('[EFA GARDE] fetchApprovedPharmacies fallback:', err);
   }
-  const fallbackList = loadApprovedPharmacies();
-  console.log(fallbackList);
-  return fallbackList;
+  return loadApprovedPharmacies();
 }
 
 export function loadApprovedPharmacies(): Pharmacie[] {
@@ -974,7 +971,6 @@ export async function fetchPendingPharmacies(): Promise<PharmaciePending[]> {
           piece_url: p.piece_url,
           photo_url: p.photo_url,
           email_pro: p.email_pro,
-          mot_de_passe: p.mot_de_passe,
           lat: p.lat || 6.1319,
           lng: p.lng || 1.2228,
           status: 'pending',
@@ -1000,9 +996,13 @@ export async function addPendingPharmacy(
 ): Promise<PharmaciePending> {
   const id = generateUuid();
   const now = new Date().toISOString();
+  const hashedPassword = entry.mot_de_passe?.trim()
+    ? await hashPasswordClient(entry.mot_de_passe.trim())
+    : null;
 
+  const { mot_de_passe: _omitPass, ...safeEntry } = entry;
   const newPending: PharmaciePending = {
-    ...entry,
+    ...safeEntry,
     id,
     status: 'pending',
     created_at: now,
@@ -1028,7 +1028,7 @@ export async function addPendingPharmacy(
             piece_url: entry.piece_url || null,
             photo_url: entry.photo_url || null,
             email_pro: entry.email_pro || null,
-            mot_de_passe: entry.mot_de_passe || null,
+            mot_de_passe: hashedPassword,
             lat: entry.lat || 6.1319,
             lng: entry.lng || 1.2228,
             status: 'pending',
@@ -1149,9 +1149,16 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
           found?.subscription_status || 'AFFICHAGE_SIMPLE'
         );
       } else {
+        const hashedPendingPass =
+          source?.mot_de_passe && typeof source.mot_de_passe === 'string'
+            ? source.mot_de_passe.startsWith('sha256$')
+              ? source.mot_de_passe
+              : await hashPasswordClient(source.mot_de_passe)
+            : null;
         const insertPayload = {
           id: targetUuid,
           ...updateFields,
+          ...(hashedPendingPass ? { mot_de_passe: hashedPendingPass } : {}),
           is_garde: false,
           plan: 'free',
           subscription_status: 'AFFICHAGE_SIMPLE',
@@ -1235,7 +1242,6 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
           piece_url: source.piece_url,
           photo_url: source.photo_url,
           email_pro: source.email_pro,
-          mot_de_passe: source.mot_de_passe,
           plan: 'free',
           subscription_status: finalSubStatus,
           is_online: false,
@@ -1277,7 +1283,6 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
       piece_url: memPending.piece_url,
       photo_url: memPending.photo_url,
       email_pro: memPending.email_pro,
-      mot_de_passe: memPending.mot_de_passe,
       plan: 'free',
       subscription_status: 'AFFICHAGE_SIMPLE',
       is_online: false,
@@ -1320,6 +1325,9 @@ export async function createPharmacySuperAdmin(input: {
   const newId = generateUuid();
   const cleanPhone = String(input.phone || '').trim();
   const cleanEmail = input.email_pro?.trim().toLowerCase() || undefined;
+  const hashedPass = input.mot_de_passe?.trim()
+    ? await hashPasswordClient(input.mot_de_passe.trim())
+    : undefined;
   const gardeFlag = Boolean(input.is_garde);
   const newPharma: Pharmacie = {
     id: newId,
@@ -1330,7 +1338,6 @@ export async function createPharmacySuperAdmin(input: {
     adresse: (input.adresse || '').trim(),
     horaires: (input.horaires || '24h/24').trim(),
     email_pro: cleanEmail,
-    mot_de_passe: input.mot_de_passe?.trim() || undefined,
     titulaire: input.titulaire?.trim() || 'Titulaire Officine',
     numero_ordre: input.numero_ordre?.trim().toUpperCase() || undefined,
     piece_url: input.piece_url || undefined,
@@ -1363,7 +1370,7 @@ export async function createPharmacySuperAdmin(input: {
         lat: newPharma.lat,
         lng: newPharma.lng,
         email_pro: cleanEmail || null,
-        mot_de_passe: newPharma.mot_de_passe || null,
+        mot_de_passe: hashedPass || null,
         titulaire: newPharma.titulaire,
         numero_ordre: newPharma.numero_ordre || null,
         ifu: input.ifu?.trim() || null,

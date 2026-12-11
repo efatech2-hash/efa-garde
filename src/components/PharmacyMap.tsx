@@ -4,6 +4,7 @@ import { Pharmacie } from '../types';
 import { LOME_CENTER, getDistance, formatDistanceShort } from '../utils/geo';
 import { getSupabaseClient, fetchGardePlanningStatus, getPharmacyListTier } from '../services/store';
 import { isNetworkFetchError } from '../lib/supabase.ts';
+import { escapeHtml } from '../utils/security';
 import { Target, AlertCircle } from 'lucide-react';
 
 interface PharmacyMapProps {
@@ -89,8 +90,9 @@ export const PharmacyMap: React.FC<PharmacyMapProps> = ({
               : hasAnyPlanning
               ? false
               : Boolean(p.is_garde ?? p.is_online);
+            const { mot_de_passe: _omitPass, piece_url: _omitDoc, ...safeRow } = p;
             return {
-              ...p,
+              ...safeRow,
               nom: p.nom || 'Pharmacie',
               tel: String(p.phone || p.tel || ''),
               phone: String(p.phone || p.tel || ''),
@@ -106,7 +108,6 @@ export const PharmacyMap: React.FC<PharmacyMapProps> = ({
               is_online: isGarde,
             };
           });
-          console.log(normalized);
           setDirectPharmacies(normalized);
         }
       } catch (err) {
@@ -168,8 +169,6 @@ export const PharmacyMap: React.FC<PharmacyMapProps> = ({
     const map = mapInstanceRef.current;
     if (!map) return;
 
-    console.log(visiblePharmacies);
-
     // Remove old markers not in current list
     markersRef.current.forEach((marker, id) => {
       if (!visiblePharmacies.find((p) => p.id === id)) {
@@ -229,7 +228,8 @@ export const PharmacyMap: React.FC<PharmacyMapProps> = ({
 
       const statusBadge = isGarde ? 'De garde' : 'Fermé';
 
-      const labelContent = `${p.nom} • ${statusBadge}${distanceText}`;
+      const safeNom = escapeHtml(p.nom || 'Pharmacie');
+      const labelContent = `${safeNom} • ${statusBadge}${escapeHtml(distanceText)}`;
 
       const iconHtml = `
         <div class="relative group cursor-pointer flex items-center justify-center transition-transform hover:scale-110">

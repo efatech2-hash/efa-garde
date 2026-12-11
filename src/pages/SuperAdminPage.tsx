@@ -50,6 +50,10 @@ import {
   isPharmacyChatSubscriptionActive,
 } from '../services/store';
 import { checkRateLimit } from '../utils/security';
+import {
+  parseAndValidateAdminJwtStructure,
+  verifyAdminTokenWithServer,
+} from '../lib/adminAuth';
 import { Logo } from '../components/Logo';
 import { ActivateSubscriptionModal } from '../components/ActivateSubscriptionModal';
 import { RegisterPharmacyModal } from '../components/RegisterPharmacyModal';
@@ -97,49 +101,6 @@ import {
 
 const SUPER_ADMIN_TOKEN_KEY = 'super_admin_token';
 
-function createSuperAdminJWT(email: string): string {
-  const b64 = (obj: object) =>
-    btoa(unescape(encodeURIComponent(JSON.stringify(obj))))
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/, '');
-  const header = b64({ alg: 'HS256', typ: 'JWT' });
-  const now = Math.floor(Date.now() / 1000);
-  const payload = b64({
-    sub: 'super_admin',
-    email,
-    role: 'super_admin',
-    iat: now,
-    exp: now + 24 * 3600, // 24 heures de validité
-  });
-  const sig = btoa('efa_garde_super_admin_secure_signature')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
-  return `${header}.${payload}.${sig}`;
-}
-
-function verifySuperAdminJWT(token: string | null): boolean {
-  if (!token) return false;
-  try {
-    const parts = token.split('.');
-    if (parts.length !== 3) {
-      return token.length > 20; // Fallback token direct
-    }
-    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    const jsonStr = decodeURIComponent(escape(atob(base64)));
-    const data = JSON.parse(jsonStr);
-    if (!data || data.role !== 'super_admin') return false;
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (data.exp && data.exp < nowSec) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 interface SuperAdminPageProps {
   onBackToMap: () => void;
   onNavigateToLogin: () => void;
@@ -151,23 +112,28 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   onNavigateToLogin,
   onNavigateToStats,
 }) => {
-  const superAdminEmail = (
-    import.meta.env.VITE_SUPER_ADMIN_EMAIL ||
-    (typeof process !== 'undefined' && process.env?.SUPER_ADMIN_EMAIL) ||
-    'efatech2@gmail.com'
-  )
-    .trim()
-    .toLowerCase();
-  const superAdminPassword = (
-    import.meta.env.VITE_SUPER_ADMIN_PASSWORD ||
-    (typeof process !== 'undefined' && process.env?.SUPER_ADMIN_PASSWORD) ||
-    '2hcetafe'
-  ).trim();
-
-  // Authentication State : Gérée de façon 100% autonome via super_admin_token
+  // Authentication State : Gérée de façon 100% autonome via super_admin_token vérifié côté serveur
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    return verifySuperAdminJWT(localStorage.getItem(SUPER_ADMIN_TOKEN_KEY));
+    return parseAndValidateAdminJwtStructure(
+      localStorage.getItem(SUPER_ADMIN_TOKEN_KEY)
+    );
   });
+
+  useEffect(() => {
+    const token = localStorage.getItem(SUPER_ADMIN_TOKEN_KEY);
+    if (!token || !isAuthenticated) return;
+    let active = true;
+    verifyAdminTokenWithServer(token).then((res) => {
+      if (active && res.unauthorized) {
+        localStorage.removeItem(SUPER_ADMIN_TOKEN_KEY);
+        localStorage.removeItem('is_super_admin');
+        setIsAuthenticated(false);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated]);
 
   // Login Gate inputs (if not already authenticated)
   const [gateEmail, setGateEmail] = useState('');
@@ -415,16 +381,20 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     }
 
     try {
-      // 1. Appel du endpoint serverless /api/admin/login
       const res = await fetch('/api/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: cleanE, password: cleanP }),
       });
 
+      const data = await res.json().catch(() => ({}));
+
       if (res.ok) {
-        const data = await res.json();
-        const token = data.super_admin_token || data.token || createSuperAdminJWT(cleanE);
+        const token = data?.super_admin_token || data?.token;
+        if (!token || !parseAndValidateAdminJwtStructure(token)) {
+          setGateError('Jeton d’authentification invalide reçu du serveur.');
+          return;
+        }
         localStorage.setItem(SUPER_ADMIN_TOKEN_KEY, token);
         localStorage.setItem('is_super_admin', 'true');
         await syncSupabaseAdminSession(cleanE, cleanP);
@@ -435,38 +405,14 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         return;
       }
 
-      if (res.status === 401) {
-        // Double vérification locale immédiate en cas de config env serveur asynchrone
-        if (cleanE === superAdminEmail && cleanP === superAdminPassword) {
-          const jwtToken = createSuperAdminJWT(cleanE);
-          localStorage.setItem(SUPER_ADMIN_TOKEN_KEY, jwtToken);
-          localStorage.setItem('is_super_admin', 'true');
-          await syncSupabaseAdminSession(cleanE, cleanP);
-          refreshPubs();
-          setIsAuthenticated(true);
-          showToast('Connexion Super Admin réussie');
-          window.location.hash = '/efa-admin';
-          return;
-        }
-        setGateError('Email ou mot de passe Super Admin invalide. Accès strictement réservé.');
-        return;
-      }
-    } catch (apiErr) {
-      console.warn('[SuperAdmin Gate] API inaccessible, bascule sur validation locale :', apiErr);
-    }
-
-    // 2. Fallback de secours client-side
-    if (cleanE === superAdminEmail && cleanP === superAdminPassword) {
-      const jwtToken = createSuperAdminJWT(cleanE);
-      localStorage.setItem(SUPER_ADMIN_TOKEN_KEY, jwtToken);
-      localStorage.setItem('is_super_admin', 'true');
-      await syncSupabaseAdminSession(cleanE, cleanP);
-      refreshPubs();
-      setIsAuthenticated(true);
-      showToast('Connexion Super Admin réussie');
-      window.location.hash = '/efa-admin';
-    } else {
-      setGateError('Email ou mot de passe Super Admin invalide. Accès strictement réservé.');
+      setGateError(
+        data?.error ||
+          'Email ou mot de passe Super Admin invalide. Accès strictement réservé.'
+      );
+    } catch {
+      setGateError(
+        "Impossible de joindre le serveur d'authentification Super Admin."
+      );
     }
   };
 
@@ -593,7 +539,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         const msg = res.error || 'Erreur Supabase lors de la sauvegarde';
         setPubFormError(
           msg.toLowerCase().includes('row-level security')
-            ? `${msg}. Reconnectez-vous au Super Admin ou vérifiez que efatech2@gmail.com existe dans Supabase Authentication > Users.`
+            ? `${msg}. Reconnectez-vous au Super Admin ou vérifiez que le compte administrateur existe dans Supabase Authentication > Users.`
             : msg
         );
         return;
@@ -915,7 +861,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 required
                 value={gateEmail}
                 onChange={(e) => setGateEmail(e.target.value)}
-                placeholder="efatech2@gmail.com"
+                placeholder="admin@efagarde.tg"
                 className="w-full bg-slate-800 text-white px-4 py-3 rounded-xl border border-slate-700 text-sm focus:outline-none focus:border-amber-400 shadow-inner font-mono"
               />
             </div>

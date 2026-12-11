@@ -19,6 +19,7 @@ import {
   isPharmacyChatSubscriptionActive,
 } from '../services/store';
 import { getSession } from '../lib/auth';
+import { isSuperAdminSessionActive } from '../lib/adminAuth';
 import { PharmaLayout } from '../components/PharmaLayout';
 import { Logo } from '../components/Logo';
 import { SubscriptionCountdown } from '../components/SubscriptionCountdown';
@@ -58,16 +59,7 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
   const session = getSession();
   const [pharmacies, setPharmacies] = useState<Pharmacie[]>(() => loadPharmacies());
 
-  const superAdminEnvEmail = (
-    import.meta.env.VITE_SUPER_ADMIN_EMAIL ||
-    'efatech2@gmail.com'
-  )
-    .trim()
-    .toLowerCase();
-  const isSuperAdmin =
-    (session?.email && (session.email.toLowerCase() === 'efatech2@gmail.com' || (superAdminEnvEmail && session.email.toLowerCase() === superAdminEnvEmail))) ||
-    localStorage.getItem('is_super_admin') === 'true' ||
-    localStorage.getItem('role') === 'admin';
+  const isSuperAdmin = isSuperAdminSessionActive();
 
   const [showDebugDrawer, setShowDebugDrawer] = useState(false);
 
@@ -155,7 +147,6 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
         setIsCallingPayment15000(false);
         return;
       }
-      console.log('Appel de la passerelle de paiement pour 15.000 FCFA...');
       const { data, error } = await sb.functions.invoke('create-payment', {
         body: {
           amount: 15000,
@@ -169,10 +160,8 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
       });
 
       if (error) {
-        console.error('Erreur create-payment:', error);
         setPaymentNotice15000(`Erreur: ${error.message || 'Impossible d’appeler la fonction create-payment'}`);
       } else {
-        console.log('Réponse reçue de create-payment:', data);
         const redirectUrl = data?.payment_url || data?.url || data?.checkout_url;
         if (redirectUrl) {
           setPaymentNotice15000('Redirection vers la passerelle de paiement...');
@@ -396,7 +385,7 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
                 <div className="text-xs font-black uppercase text-amber-300 tracking-wider flex items-center gap-2">
                   <span>MODE SUPPORT OFFICINE</span>
                   <span className="text-[10px] font-mono text-amber-200/80 bg-amber-500/20 px-2 py-0.5 rounded-full">
-                    {session?.email || 'efatech2@gmail.com'}
+                    {session?.email || 'Support Admin'}
                   </span>
                 </div>
                 <div className="text-[11px] text-amber-200/70">

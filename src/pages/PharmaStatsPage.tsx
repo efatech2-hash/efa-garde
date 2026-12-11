@@ -8,6 +8,7 @@ import {
   PharmacyStatsSummary,
 } from '../services/store';
 import { getSession } from '../lib/auth';
+import { isSuperAdminSessionActive } from '../lib/adminAuth';
 import { PharmaLayout } from '../components/PharmaLayout';
 import { Logo } from '../components/Logo';
 import Chart from 'chart.js/auto';
@@ -35,10 +36,7 @@ export const PharmaStatsPage: React.FC<PharmaStatsPageProps> = ({
   onNavigate,
 }) => {
   const session = getSession();
-  const isSuperAdmin = Boolean(
-    localStorage.getItem('super_admin_token') ||
-      localStorage.getItem('is_super_admin') === 'true'
-  );
+  const isSuperAdmin = isSuperAdminSessionActive();
   const targetId =
     session?.pharmaId ||
     activePharmaId ||

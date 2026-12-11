@@ -32,6 +32,72 @@ export function stripHtml(input: string): string {
   return input.replace(/<[^>]*>/g, '').trim();
 }
 
+/**
+ * Échappe uniquement les caractères HTML dangereux pour insertion sûre dans du HTML (ex: Leaflet divIcon)
+ */
+export function escapeHtml(input: unknown): string {
+  if (typeof input !== 'string') return '';
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#x27;');
+}
+
+/**
+ * Hachage salé côté client via WebCrypto SHA-256 (format: sha256$<saltHex>$<hashHex>)
+ */
+export async function hashPasswordClient(plain: string): Promise<string> {
+  const clean = plain.trim();
+  if (!clean) return '';
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    return clean;
+  }
+  const saltBytes = new Uint8Array(16);
+  crypto.getRandomValues(saltBytes);
+  const saltHex = Array.from(saltBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const data = new TextEncoder().encode(`${saltHex}:${clean}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  const hashHex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `sha256$${saltHex}$${hashHex}`;
+}
+
+/**
+ * Vérifie un mot de passe contre un hash salé sha256$... OU une valeur existante en base (rétrocompatibilité)
+ */
+export async function verifyPasswordClient(
+  plain: string,
+  stored?: string | null
+): Promise<boolean> {
+  if (!plain || !stored) return false;
+  const clean = plain.trim();
+  if (stored.startsWith('sha256$')) {
+    const parts = stored.split('$');
+    if (parts.length !== 3) return false;
+    const [, saltHex, expectedHex] = parts;
+    if (!saltHex || !expectedHex || typeof crypto === 'undefined' || !crypto.subtle) {
+      return false;
+    }
+    const data = new TextEncoder().encode(`${saltHex}:${clean}`);
+    const digest = await crypto.subtle.digest('SHA-256', data);
+    const actualHex = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    if (actualHex.length !== expectedHex.length) return false;
+    let diff = 0;
+    for (let i = 0; i < actualHex.length; i++) {
+      diff |= actualHex.charCodeAt(i) ^ expectedHex.charCodeAt(i);
+    }
+    return diff === 0;
+  }
+  return stored === clean;
+}
+
 // 2. VALIDATION STRICTE DES DONNÉES MÉTIER (PRIX, QUANTITÉS, CONTACTS)
 export interface ValidationResult {
   isValid: boolean;

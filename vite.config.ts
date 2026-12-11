@@ -1,5 +1,6 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import crypto from 'crypto';
 import path from 'path';
 import {defineConfig, loadEnv} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
@@ -9,12 +10,6 @@ export default defineConfig(({mode}) => {
 
   return {
     define: {
-      'process.env.SUPER_ADMIN_EMAIL': JSON.stringify(
-        env.VITE_SUPER_ADMIN_EMAIL || env.SUPER_ADMIN_EMAIL || process.env.VITE_SUPER_ADMIN_EMAIL || process.env.SUPER_ADMIN_EMAIL || 'efatech2@gmail.com'
-      ),
-      'process.env.SUPER_ADMIN_PASSWORD': JSON.stringify(
-        env.VITE_SUPER_ADMIN_PASSWORD || env.SUPER_ADMIN_PASSWORD || process.env.VITE_SUPER_ADMIN_PASSWORD || process.env.SUPER_ADMIN_PASSWORD || '2hcetafe'
-      ),
       'process.env.WHATSAPP_NUMBER': JSON.stringify(
         env.VITE_WHATSAPP_NUMBER || env.WHATSAPP_NUMBER || process.env.VITE_WHATSAPP_NUMBER || process.env.WHATSAPP_NUMBER || '22896100972'
       ),
@@ -148,12 +143,92 @@ export default defineConfig(({mode}) => {
           server.middlewares.use('/api/admin/login', async (req: any, res: any) => {
             res.setHeader('Content-Type', 'application/json');
             res.setHeader('Access-Control-Allow-Origin', '*');
-            res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+            res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
             res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
             if (req.method === 'OPTIONS') {
               res.statusCode = 200;
               res.end();
+              return;
+            }
+
+            const expectedEmail = String(
+              env.SUPER_ADMIN_EMAIL ||
+                env.VITE_SUPER_ADMIN_EMAIL ||
+                process.env.SUPER_ADMIN_EMAIL ||
+                process.env.VITE_SUPER_ADMIN_EMAIL ||
+                ''
+            )
+              .trim()
+              .toLowerCase();
+
+            const expectedPassword = String(
+              env.SUPER_ADMIN_PASSWORD ||
+                env.VITE_SUPER_ADMIN_PASSWORD ||
+                process.env.SUPER_ADMIN_PASSWORD ||
+                process.env.VITE_SUPER_ADMIN_PASSWORD ||
+                ''
+            ).trim();
+
+            if (!expectedEmail || !expectedPassword) {
+              res.statusCode = 503;
+              res.end(
+                JSON.stringify({
+                  success: false,
+                  error:
+                    'Configuration Super Admin manquante sur le serveur (SUPER_ADMIN_EMAIL / SUPER_ADMIN_PASSWORD).',
+                })
+              );
+              return;
+            }
+
+            const jwtSecret =
+              (env.JWT_SECRET || process.env.JWT_SECRET || '').trim() ||
+              crypto
+                .createHash('sha256')
+                .update(`${expectedPassword}:efa-garde-admin-jwt`)
+                .digest('hex');
+
+            const b64u = (input: string | Buffer) =>
+              Buffer.from(input)
+                .toString('base64')
+                .replace(/\+/g, '-')
+                .replace(/\//g, '_')
+                .replace(/=+$/, '');
+
+            const safeEq = (a: string, b: string) =>
+              crypto.timingSafeEqual(
+                crypto.createHash('sha256').update(a).digest(),
+                crypto.createHash('sha256').update(b).digest()
+              );
+
+            if (req.method === 'GET') {
+              const authHeader = String(req.headers?.authorization || '');
+              const bearer = authHeader.replace(/^Bearer\s+/i, '').trim();
+              const parts = bearer.split('.');
+              let ok = false;
+              if (parts.length === 3 && parts[0] && parts[1] && parts[2]) {
+                const expSig = b64u(
+                  crypto.createHmac('sha256', jwtSecret).update(`${parts[0]}.${parts[1]}`).digest()
+                );
+                if (safeEq(parts[2], expSig)) {
+                  try {
+                    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+                    const payloadObj = JSON.parse(
+                      Buffer.from(b64.padEnd(Math.ceil(b64.length / 4) * 4, '='), 'base64').toString('utf8')
+                    );
+                    ok =
+                      payloadObj?.role === 'super_admin' &&
+                      payloadObj?.sub === 'super_admin' &&
+                      typeof payloadObj?.exp === 'number' &&
+                      payloadObj.exp > Math.floor(Date.now() / 1000);
+                  } catch {
+                    ok = false;
+                  }
+                }
+              }
+              res.statusCode = ok ? 200 : 401;
+              res.end(JSON.stringify({ success: ok }));
               return;
             }
 
@@ -178,46 +253,21 @@ export default defineConfig(({mode}) => {
             const reqEmail = String(body.email || '').trim().toLowerCase();
             const reqPassword = String(body.password || '').trim();
 
-            const expectedEmail = String(
-              env.VITE_SUPER_ADMIN_EMAIL ||
-                env.SUPER_ADMIN_EMAIL ||
-                process.env.VITE_SUPER_ADMIN_EMAIL ||
-                process.env.SUPER_ADMIN_EMAIL ||
-                'efatech2@gmail.com'
-            )
-              .trim()
-              .toLowerCase();
-
-            const expectedPassword = String(
-              env.VITE_SUPER_ADMIN_PASSWORD ||
-                env.SUPER_ADMIN_PASSWORD ||
-                process.env.VITE_SUPER_ADMIN_PASSWORD ||
-                process.env.SUPER_ADMIN_PASSWORD ||
-                '2hcetafe'
-            ).trim();
-
-            if (reqEmail === expectedEmail && reqPassword === expectedPassword) {
-              const b64 = (obj: any) =>
-                Buffer.from(JSON.stringify(obj))
-                  .toString('base64')
-                  .replace(/\+/g, '-')
-                  .replace(/\//g, '_')
-                  .replace(/=+$/, '');
-
+            if (reqEmail && reqPassword && safeEq(reqEmail, expectedEmail) && safeEq(reqPassword, expectedPassword)) {
               const now = Math.floor(Date.now() / 1000);
-              const header = b64({ alg: 'HS256', typ: 'JWT' });
-              const payload = b64({
-                sub: 'super_admin',
-                email: reqEmail,
-                role: 'super_admin',
-                iat: now,
-                exp: now + 86400,
-              });
-              const sig = Buffer.from('efa_admin_sig')
-                .toString('base64')
-                .replace(/\+/g, '-')
-                .replace(/\//g, '_')
-                .replace(/=+$/, '');
+              const header = b64u(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+              const payload = b64u(
+                JSON.stringify({
+                  sub: 'super_admin',
+                  email: reqEmail,
+                  role: 'super_admin',
+                  iat: now,
+                  exp: now + 86400,
+                })
+              );
+              const sig = b64u(
+                crypto.createHmac('sha256', jwtSecret).update(`${header}.${payload}`).digest()
+              );
               const token = `${header}.${payload}.${sig}`;
 
               res.statusCode = 200;

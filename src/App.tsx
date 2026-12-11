@@ -15,6 +15,7 @@ import {
   BootstrapStatus,
 } from './services/store';
 import { getSession, clearSession, setSession } from './lib/auth';
+import { isSuperAdminSessionActive } from './lib/adminAuth';
 import { Map } from './pages/Map';
 import { DashboardPharma } from './pages/DashboardPharma';
 import { PharmacienLoginPage } from './pages/PharmacienLoginPage';
@@ -182,11 +183,7 @@ export default function App() {
       session?.role === 'pharma_pending');
 
   const isSuperAdminUser =
-    !isClientUser &&
-    Boolean(
-      localStorage.getItem('super_admin_token') ||
-        localStorage.getItem('is_super_admin') === 'true'
-    );
+    !isClientUser && isSuperAdminSessionActive();
 
   // Active Pharmacie & Role Resolver
   const activePharma = isPharmaUser
