@@ -15,7 +15,6 @@ import {
   getSupabaseClient,
   fetchConversations,
   fetchMessages,
-  getOrCreateSuperAdminConversation,
   fetchClients,
   getClientDisplayName,
   isSuperAdminId,
@@ -522,17 +521,6 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
     }
   };
 
-  const handleOpenSuperAdminChat = () => {
-    if (!currentPharma) return;
-    const conv = getOrCreateSuperAdminConversation(currentPharma.id);
-    syncLocalConvs();
-    setSelectedConv(conv);
-    selectedConvIdRef.current = conv.id;
-    fetchMessages(conv.id).then((serverMsgs) => {
-      if (serverMsgs) setMessages(serverMsgs);
-    }).catch(() => {});
-  };
-
   // Photo handlers
   const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -828,12 +816,12 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
         </div>
       </div>
 
-      {/* Bannière statut AFFICHAGE_SIMPLE si non activé ACTIVE par Super Admin */}
+      {/* Bannière statut AFFICHAGE_SIMPLE si abonnement non actif */}
       {!isPharmaChatActive && (
         <div className="bg-amber-500/15 border border-amber-500/40 text-amber-200 px-3 sm:px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 shrink-0">
           <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
           <span>
-            Mode AFFICHAGE SIMPLE : la réception de photos et le tchat patients sont verrouillés jusqu&apos;à validation ACTIVE par le Super Admin.
+            Mode AFFICHAGE SIMPLE : la réception de photos et le tchat patients sont verrouillés jusqu&apos;à l&apos;activation de votre abonnement.
           </span>
         </div>
       )}
@@ -850,14 +838,6 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
             <span className="text-xs font-bold text-slate-300 uppercase tracking-wider">
               Conversations ({conversations.length})
             </span>
-            <button
-              type="button"
-              onClick={handleOpenSuperAdminChat}
-              className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-[10px] font-black cursor-pointer transition-colors"
-              title="Discuter avec le Super Admin"
-            >
-              👑 Super Admin
-            </button>
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
@@ -898,7 +878,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
                         </div>
                         <span className="text-xs font-bold text-white truncate max-w-[160px]">
                           {isAdminConv
-                            ? 'Super Admin EFA'
+                            ? 'Support EFA GARDE'
                             : getClientDisplayName(c.client_id)}
                         </span>
                       </div>
@@ -942,7 +922,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
                   <div className="flex flex-col min-w-0 max-w-[60vw] sm:max-w-none justify-center overflow-hidden">
                     <h3 className="text-sm sm:text-base font-extrabold text-white truncate max-w-[60vw] sm:max-w-none">
                       {isSuperAdminId(selectedConv.client_id) || selectedConv.admin_id
-                        ? '👑 Super Admin EFA Garde'
+                        ? 'Support EFA GARDE'
                         : getClientDisplayName(selectedConv.client_id)}
                     </h3>
                     <div className="flex flex-col sm:flex-row sm:items-center sm:gap-1 min-w-0 flex-wrap text-xs">
@@ -1058,7 +1038,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
                           {!canReplyInThread && !isMe ? (
                             <p className="text-xs italic text-amber-800 flex items-center gap-1.5">
                               <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                              <span>Message / photo verrouillé (validation Super Admin requise)</span>
+                              <span>Message / photo verrouillé (abonnement actif requis)</span>
                             </p>
                           ) : (
                             <>
@@ -1120,7 +1100,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
                   <div className="bg-amber-100/80 border border-amber-300 rounded-2xl p-3 sm:p-4 flex items-center justify-center gap-2 text-amber-900 text-xs sm:text-sm font-semibold text-center">
                     <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
                     <span>
-                      Messagerie et réception photos verrouillées (statut AFFICHAGE SIMPLE — validation Super Admin requise).
+                      Messagerie et réception photos verrouillées (statut AFFICHAGE SIMPLE — abonnement actif requis).
                     </span>
                   </div>
                 </div>

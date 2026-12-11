@@ -182,7 +182,7 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
         } else {
           setPaymentNotice15000(
             data?.message ||
-              'Demande enregistrée. L’activation (ACTIVE) sera validée manuellement par le Super Admin après confirmation.'
+              'Demande enregistrée. Votre abonnement sera activé après confirmation du paiement.'
           );
           setPharmacies(loadPharmacies());
           onRefresh();
@@ -394,7 +394,7 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
               </div>
               <div>
                 <div className="text-xs font-black uppercase text-amber-300 tracking-wider flex items-center gap-2">
-                  <span>SUPER ADMIN PASSE-PARTOUT</span>
+                  <span>MODE SUPPORT OFFICINE</span>
                   <span className="text-[10px] font-mono text-amber-200/80 bg-amber-500/20 px-2 py-0.5 rounded-full">
                     {session?.email || 'efatech2@gmail.com'}
                   </span>
@@ -637,7 +637,7 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
                     Standard 90.000F/an
                   </span>
                 ) : currentPharma.is_registered ? (
-                  <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                  <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-slate-700/80 text-slate-300 border border-slate-600">
                     Enregistrement 25.000F
                   </span>
                 ) : (

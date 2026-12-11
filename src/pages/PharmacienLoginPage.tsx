@@ -228,6 +228,31 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
         return;
       }
 
+      if (
+        matchedPharma.mot_de_passe &&
+        matchedPharma.mot_de_passe === cleanPassword &&
+        matchedPharma.is_active !== false &&
+        matchedPharma.is_verified === true
+      ) {
+        localStorage.setItem('role', 'pharma');
+        localStorage.setItem('efa_garde_role', 'pharma');
+        localStorage.removeItem('is_super_admin');
+        localStorage.setItem('pharma_id', matchedPharma.id);
+        localStorage.setItem('efa_active_pharma_id', matchedPharma.id);
+
+        setSession({
+          role: 'pharma_active',
+          pharmaId: matchedPharma.id,
+          pharmacieNom: matchedPharma.nom,
+          email: cleanEmail,
+          createdAt: new Date().toISOString(),
+        });
+
+        setLoading(false);
+        onSuccess(matchedPharma.id);
+        return;
+      }
+
       // 2. Si non inscrit dans Supabase auth, tentative de création associée à SA propre pharmacie
       const redirectUrl = `${window.location.origin}/pharma/dashboard?first=true`;
       const { data: signUpData, error: signUpError } =

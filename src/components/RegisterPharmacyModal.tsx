@@ -1,27 +1,52 @@
 import React, { useState } from 'react';
 import { Pharmacie } from '../types';
-import { registerNewPharmacy } from '../services/store';
+import {
+  addPendingPharmacy,
+  createPharmacySuperAdmin,
+  registerNewPharmacy,
+} from '../services/store';
 import { LOME_CENTER } from '../utils/geo';
+import {
+  getRegistrationPaymentToken,
+  consumeRegistrationPaymentToken,
+  RegistrationPaymentToken,
+} from '../lib/paymentTokens';
+import {
+  validateUploadedFile,
+  sanitizeInput,
+  validateCoordinates,
+  validatePhone,
+} from '../utils/security';
 import {
   X,
   MapPin,
   Building,
   Phone,
   Clock,
-  Navigation,
   CheckCircle2,
   AlertCircle,
   Moon,
   Sun,
   Loader2,
   PlusCircle,
+  Mail,
+  Lock,
+  Hash,
+  ShieldCheck,
+  FileText,
+  Upload,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 
-interface RegisterPharmacyModalProps {
+export interface RegisterPharmacyModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (newPharma: Pharmacie) => void;
   userPosition?: { lat: number; lng: number } | null;
+  mode?: 'pharmacy' | 'pharmacy_pending' | 'super_admin';
+  variant?: 'modal' | 'embedded';
+  paymentToken?: RegistrationPaymentToken | null;
 }
 
 export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
@@ -29,21 +54,88 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
   onClose,
   onSuccess,
   userPosition,
+  mode = 'pharmacy',
+  variant = 'modal',
+  paymentToken: externalToken,
 }) => {
+  const isSuperAdminMode = mode === 'super_admin';
+  const isPending25kMode = mode === 'pharmacy_pending';
+
+  const activeToken =
+    externalToken !== undefined ? externalToken : getRegistrationPaymentToken();
+
+  const [emailPro, setEmailPro] = useState('');
+  const [motDePasse, setMotDePasse] = useState('');
+  const [confirmMotDePasse, setConfirmMotDePasse] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+
   const [nom, setNom] = useState('');
+  const [ifu, setIfu] = useState('');
+  const [numeroOrdre, setNumeroOrdre] = useState('');
+  const [titulaire, setTitulaire] = useState('');
+  const [tel, setTel] = useState('');
   const [quartier, setQuartier] = useState('');
   const [adresse, setAdresse] = useState('');
-  const [lat, setLat] = useState(userPosition ? userPosition.lat : LOME_CENTER.lat);
-  const [lng, setLng] = useState(userPosition ? userPosition.lng : LOME_CENTER.lng);
-  const [tel, setTel] = useState('');
-  const [garde, setGarde] = useState<boolean>(true); // Garde (oui/non)
   const [horaires, setHoraires] = useState('24h/24');
+  const [garde, setGarde] = useState<boolean>(false);
+
+  const [lat, setLat] = useState<number | string>(
+    userPosition ? userPosition.lat : LOME_CENTER.lat
+  );
+  const [lng, setLng] = useState<number | string>(
+    userPosition ? userPosition.lng : LOME_CENTER.lng
+  );
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsFeedback, setGpsFeedback] = useState<string | null>(null);
+
+  const [piecePreview, setPiecePreview] = useState<string | null>(null);
+  const [devanturePreview, setDevanturePreview] = useState<string | null>(null);
+
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  if (!isOpen) return null;
+  if (variant === 'modal' && !isOpen) return null;
+
+  const resetForm = () => {
+    setEmailPro('');
+    setMotDePasse('');
+    setConfirmMotDePasse('');
+    setNom('');
+    setIfu('');
+    setNumeroOrdre('');
+    setTitulaire('');
+    setTel('');
+    setQuartier('');
+    setAdresse('');
+    setHoraires('24h/24');
+    setGarde(false);
+    setLat(userPosition ? userPosition.lat : LOME_CENTER.lat);
+    setLng(userPosition ? userPosition.lng : LOME_CENTER.lng);
+    setPiecePreview(null);
+    setDevanturePreview(null);
+    setGpsFeedback(null);
+    setErrorMsg(null);
+  };
+
+  const handleFileUpload = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    setter: (val: string) => void
+  ) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      const validation = validateUploadedFile(file, 2 * 1024 * 1024);
+      if (!validation.isValid) {
+        setErrorMsg(validation.error || 'Fichier non valide.');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        setter(reader.result as string);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
 
   const handleDetectGps = () => {
     if (!navigator.geolocation) {
@@ -76,105 +168,399 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
     e.preventDefault();
     setErrorMsg(null);
 
+    if (isPending25kMode) {
+      const currentToken = getRegistrationPaymentToken();
+      if (!currentToken) {
+        setErrorMsg(
+          "Veuillez d'abord payer les 25.000 FCFA pour débloquer l'enregistrement."
+        );
+        return;
+      }
+      if (!numeroOrdre.trim()) {
+        setErrorMsg(
+          "Le Numéro d'agrément officiel de l'officine est obligatoire."
+        );
+        return;
+      }
+      if (!ifu.trim()) {
+        setErrorMsg(
+          "Le Numéro IFU (Identifiant Fiscal Unique Togo) est requis pour l'enregistrement officiel."
+        );
+        return;
+      }
+      if (motDePasse.length < 6) {
+        setErrorMsg('Le mot de passe doit comporter au moins 6 caractères.');
+        return;
+      }
+      if (confirmMotDePasse && motDePasse !== confirmMotDePasse) {
+        setErrorMsg('Les mots de passe ne correspondent pas.');
+        return;
+      }
+    } else if (motDePasse.trim()) {
+      if (motDePasse.trim().length < 6) {
+        setErrorMsg('Le mot de passe doit comporter au moins 6 caractères.');
+        return;
+      }
+      if (confirmMotDePasse && motDePasse !== confirmMotDePasse) {
+        setErrorMsg('Les mots de passe ne correspondent pas.');
+        return;
+      }
+    }
+
     if (!nom.trim()) {
-      setErrorMsg("Veuillez renseigner le nom de l'officine.");
+      setErrorMsg("Veuillez renseigner le nom officiel de l'officine.");
       return;
     }
     if (!quartier.trim()) {
-      setErrorMsg("Veuillez renseigner le quartier.");
+      setErrorMsg('Le champ Quartier est obligatoire.');
       return;
     }
     if (!adresse.trim()) {
-      setErrorMsg("Veuillez renseigner l'adresse de l'officine.");
+      setErrorMsg("Veuillez renseigner l'adresse exacte de l'officine.");
       return;
     }
-    if (!tel.trim()) {
-      setErrorMsg('Veuillez renseigner le numéro de téléphone.');
+    if (!validatePhone(tel.trim())) {
+      setErrorMsg('Numéro de téléphone invalide (au moins 8 chiffres requis).');
+      return;
+    }
+
+    const numLat = Number(lat);
+    const numLng = Number(lng);
+    if (
+      lat === '' ||
+      lng === '' ||
+      Number.isNaN(numLat) ||
+      Number.isNaN(numLng) ||
+      !validateCoordinates(numLat, numLng)
+    ) {
+      setErrorMsg(
+        'Les coordonnées Latitude et Longitude sont obligatoires et doivent être valides.'
+      );
       return;
     }
 
     setIsSubmitting(true);
 
     try {
+      if (isSuperAdminMode) {
+        const created = await createPharmacySuperAdmin({
+          nom: sanitizeInput(nom),
+          phone: sanitizeInput(tel),
+          quartier: sanitizeInput(quartier),
+          adresse: sanitizeInput(adresse),
+          horaires: sanitizeInput(horaires) || '24h/24',
+          email_pro: emailPro.trim()
+            ? sanitizeInput(emailPro).toLowerCase()
+            : undefined,
+          mot_de_passe: motDePasse.trim() || undefined,
+          titulaire: titulaire.trim()
+            ? sanitizeInput(titulaire)
+            : 'Pharmacien Titulaire',
+          ifu: ifu.trim() ? sanitizeInput(ifu) : undefined,
+          numero_ordre: numeroOrdre.trim()
+            ? sanitizeInput(numeroOrdre).toUpperCase()
+            : undefined,
+          piece_url: piecePreview || undefined,
+          photo_url: devanturePreview || undefined,
+          is_garde: garde,
+          lat: numLat,
+          lng: numLng,
+        });
+        resetForm();
+        setIsSubmitting(false);
+        onSuccess(created);
+        onClose();
+        return;
+      }
+
+      if (isPending25kMode) {
+        const pending = await addPendingPharmacy({
+          nom: sanitizeInput(nom),
+          quartier: sanitizeInput(quartier),
+          adresse: sanitizeInput(adresse),
+          phone: sanitizeInput(tel),
+          titulaire: sanitizeInput(titulaire) || 'Pharmacien Titulaire',
+          numero_ordre: sanitizeInput(numeroOrdre).toUpperCase(),
+          piece_url: piecePreview || undefined,
+          photo_url: devanturePreview || undefined,
+          email_pro: sanitizeInput(emailPro).toLowerCase(),
+          mot_de_passe: motDePasse,
+          lat: numLat,
+          lng: numLng,
+        });
+
+        consumeRegistrationPaymentToken();
+
+        const createdPharma: Pharmacie = {
+          id: pending.id,
+          nom: pending.nom,
+          adresse: pending.adresse,
+          quartier: pending.quartier,
+          tel: pending.phone,
+          phone: pending.phone,
+          lat: pending.lat,
+          lng: pending.lng,
+          titulaire: pending.titulaire,
+          numero_ordre: pending.numero_ordre,
+          email_pro: pending.email_pro,
+          horaires: sanitizeInput(horaires) || '24h/24',
+          plan: 'register',
+          subscription_status: 'AFFICHAGE_SIMPLE',
+          is_registered: true,
+          is_online: garde,
+          is_garde: garde,
+          is_pending: true,
+          is_active: false,
+          is_verified: false,
+          created_at: pending.created_at,
+        };
+
+        setIsSubmitting(false);
+        onSuccess(createdPharma);
+        if (variant === 'modal') onClose();
+        return;
+      }
+
       const createdPharma = await registerNewPharmacy({
-        nom: nom.trim(),
-        adresse: adresse.trim(),
-        lat: Number(lat) || LOME_CENTER.lat,
-        lng: Number(lng) || LOME_CENTER.lng,
-        tel: tel.trim(),
+        nom: sanitizeInput(nom),
+        adresse: sanitizeInput(adresse),
+        lat: numLat,
+        lng: numLng,
+        tel: sanitizeInput(tel),
         is_online: garde,
-        horaires: horaires.trim() || '24h/24',
-        quartier: quartier.trim() || 'Lomé',
-        titulaire: 'Pharmacien Titulaire',
+        horaires: sanitizeInput(horaires) || '24h/24',
+        quartier: sanitizeInput(quartier) || 'Lomé',
+        titulaire: sanitizeInput(titulaire) || 'Pharmacien Titulaire',
       });
 
+      resetForm();
       setIsSubmitting(false);
       onSuccess(createdPharma);
       onClose();
-    } catch (err: unknown) {
+    } catch (err: any) {
       console.error('Erreur enregistrement pharmacie:', err);
       setIsSubmitting(false);
-      setErrorMsg("Une erreur s'est produite lors de l'enregistrement de l'officine.");
+      setErrorMsg(
+        err?.message ||
+          "Une erreur s'est produite lors de l'enregistrement de l'officine."
+      );
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-[1500] bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-slate-900 border border-slate-700/80 rounded-3xl max-w-lg w-full p-5 sm:p-7 shadow-2xl relative my-auto animate-in fade-in zoom-in-95 duration-200">
-        {/* Close Button */}
-        <button
-          onClick={onClose}
-          type="button"
-          className="absolute top-5 right-5 text-slate-400 hover:text-white p-2 rounded-xl hover:bg-slate-800 transition-colors cursor-pointer"
-        >
-          <X className="w-5 h-5" />
-        </button>
-
-        {/* Modal Header */}
-        <div className="mb-5 space-y-1">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-            <PlusCircle className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Nouvelle Officine</span>
+  const formBody = (
+    <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+      {isPending25kMode && activeToken && (
+        <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl flex items-center justify-between text-xs">
+          <div className="flex items-center gap-2 text-emerald-300 font-bold">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>Paiement 25.000 FCFA validé</span>
           </div>
-          <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight">
-            ➕ Enregistrer ma pharmacie
-          </h2>
-          <p className="text-xs text-slate-400">
-            Renseignez les coordonnées de votre officine pour la référencer sur le réseau officiel EFA GARDE Lomé.
-          </p>
+          <span className="text-[10px] font-mono text-slate-400 bg-slate-800 px-2 py-0.5 rounded-lg border border-slate-700">
+            {activeToken.operator} • {activeToken.id.substring(0, 14)}...
+          </span>
         </div>
+      )}
 
-        {errorMsg && (
-          <div className="mb-4 p-3 bg-red-950/70 border border-red-500/50 rounded-xl text-red-200 text-xs flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
+      {errorMsg && (
+        <div className="p-3 bg-red-950/70 border border-red-500/60 rounded-xl text-red-200 text-xs font-semibold flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
 
-        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
-          {/* 1. Nom Officine */}
-          <div className="space-y-1.5">
-            <label className="block text-slate-300 font-bold">
-              Nom de l'officine <span className="text-emerald-400">*</span>
+      {/* 1. Identifiants de connexion */}
+      <div className="p-4 bg-slate-800/40 rounded-2xl border border-slate-800 space-y-3">
+        <h3 className="text-xs font-black uppercase text-emerald-400 tracking-wider flex items-center gap-1.5">
+          <Lock className="w-3.5 h-3.5" />
+          Identifiants du compte pharmacien
+        </h3>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div>
+            <label className="block text-slate-300 font-bold mb-1">
+              Email professionnel {isPending25kMode && <span className="text-red-400">*</span>}
             </label>
             <div className="relative">
-              <Building className="w-4 h-4 text-slate-400 absolute left-3 top-3.5 pointer-events-none" />
+              <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3.5" />
               <input
-                type="text"
-                required
-                placeholder="Ex: Pharmacie du Golfe Lomé"
-                value={nom}
-                onChange={(e) => setNom(e.target.value)}
-                className="w-full bg-slate-800 text-white pl-9 pr-3 py-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-500 shadow-inner"
+                type="email"
+                required={isPending25kMode}
+                placeholder="titulaire@pharmacie.tg"
+                value={emailPro}
+                onChange={(e) => setEmailPro(e.target.value)}
+                className="w-full bg-slate-800 text-white pl-9 pr-3 py-2.5 rounded-xl border border-slate-700 text-sm focus:border-emerald-500 focus:outline-none"
               />
             </div>
           </div>
 
-          {/* 2. Quartier & Adresse */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-slate-300 font-bold mb-1">
+                Mot de passe {isPending25kMode && <span className="text-red-400">*</span>}
+              </label>
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required={isPending25kMode}
+                  placeholder="Min. 6 caractères"
+                  value={motDePasse}
+                  onChange={(e) => setMotDePasse(e.target.value)}
+                  className="w-full bg-slate-800 text-white pl-3 pr-10 py-2.5 rounded-xl border border-slate-700 text-sm focus:border-emerald-500 focus:outline-none font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 cursor-pointer text-gray-500 hover:text-gray-300 transition-colors p-1"
+                  aria-label={
+                    showPassword
+                      ? 'Masquer le mot de passe'
+                      : 'Afficher le mot de passe'
+                  }
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-slate-300 font-bold mb-1">
+                Confirmer mot de passe {isPending25kMode && <span className="text-red-400">*</span>}
+              </label>
+              <div className="relative">
+                <input
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  required={isPending25kMode || Boolean(motDePasse)}
+                  placeholder="Répétez le mot de passe"
+                  value={confirmMotDePasse}
+                  onChange={(e) => setConfirmMotDePasse(e.target.value)}
+                  className="w-full bg-slate-800 text-white pl-3 pr-10 py-2.5 rounded-xl border border-slate-700 text-sm focus:border-emerald-500 focus:outline-none font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 cursor-pointer text-gray-500 hover:text-gray-300 transition-colors p-1"
+                  aria-label={
+                    showConfirmPassword
+                      ? 'Masquer le mot de passe'
+                      : 'Afficher le mot de passe'
+                  }
+                >
+                  {showConfirmPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 2. Données Officine, IFU & Agrément */}
+      <div className="p-4 bg-slate-800/40 rounded-2xl border border-slate-800 space-y-3">
+        <h3 className="text-xs font-black uppercase text-blue-400 tracking-wider flex items-center gap-1.5">
+          <Building className="w-3.5 h-3.5" />
+          Informations Officine & Agréments Officiels
+        </h3>
+
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="block text-slate-300 font-bold mb-1">
+              Nom officiel de la pharmacie <span className="text-red-400">*</span>
+            </label>
+            <input
+              type="text"
+              required
+              placeholder="Ex: Grande Pharmacie de Dékon"
+              value={nom}
+              onChange={(e) => setNom(e.target.value)}
+              className="w-full bg-slate-800 text-white px-3 py-2.5 rounded-xl border border-slate-700 text-sm focus:border-emerald-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* IFU Togo */}
+            <div>
+              <label className="block text-emerald-300 font-black mb-1 flex items-center gap-1">
+                <Hash className="w-3.5 h-3.5 text-emerald-400" />
+                Numéro IFU Togo {isPending25kMode && <span className="text-red-400">*</span>}
+              </label>
+              <input
+                type="text"
+                required={isPending25kMode}
+                placeholder="Ex: 1000123456"
+                value={ifu}
+                onChange={(e) => setIfu(e.target.value)}
+                className="w-full bg-slate-800 text-white font-mono px-3 py-2.5 rounded-xl border border-emerald-500/50 text-sm focus:border-emerald-400 focus:outline-none shadow-sm"
+              />
+              <span className="text-[10px] text-slate-400 mt-0.5 block">
+                Identifiant Fiscal Unique de l&apos;officine
+              </span>
+            </div>
+
+            {/* Numéro Agrément */}
+            <div>
+              <label className="block text-amber-300 font-black mb-1 flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
+                Numéro d&apos;agrément officiel {isPending25kMode && <span className="text-red-400">*</span>}
+              </label>
+              <input
+                type="text"
+                required={isPending25kMode}
+                placeholder="Ex: AGR-TOGO-0248"
+                value={numeroOrdre}
+                onChange={(e) => setNumeroOrdre(e.target.value)}
+                className="w-full bg-slate-800 text-amber-300 font-mono font-bold px-3 py-2.5 rounded-xl border border-amber-500/60 text-sm focus:border-amber-400 focus:outline-none shadow-sm"
+              />
+              <span className="text-[10px] text-slate-400 mt-0.5 block">
+                Agrément officiel d&apos;exploitation (Togo)
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-slate-300 font-bold mb-1">
+                Nom du Pharmacien Titulaire {isPending25kMode && <span className="text-red-400">*</span>}
+              </label>
+              <input
+                type="text"
+                required={isPending25kMode}
+                placeholder="Dr. ..."
+                value={titulaire}
+                onChange={(e) => setTitulaire(e.target.value)}
+                className="w-full bg-slate-800 text-white px-3 py-2.5 rounded-xl border border-slate-700 text-sm focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-slate-300 font-bold mb-1">
+                Téléphone WhatsApp officiel <span className="text-red-400">*</span>
+              </label>
+              <div className="relative">
+                <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+                <input
+                  type="tel"
+                  required
+                  placeholder="+228 90 00 00 00"
+                  value={tel}
+                  onChange={(e) => setTel(e.target.value)}
+                  className="w-full bg-slate-800 text-white pl-9 pr-3 py-2.5 rounded-xl border border-slate-700 text-sm font-mono focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Quartier & Adresse */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <label className="block text-slate-300 font-bold">
-                Quartier <span className="text-emerald-400">*</span>
+            <div>
+              <label className="block text-slate-300 font-bold mb-1">
+                Quartier <span className="text-red-400">*</span>
               </label>
               <input
                 type="text"
@@ -182,39 +568,111 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
                 placeholder="Ex: Tokoin, Bè, Adidogomé..."
                 value={quartier}
                 onChange={(e) => setQuartier(e.target.value)}
-                className="w-full bg-slate-800 text-white px-3 py-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-500 shadow-inner"
+                className="w-full bg-slate-800 text-white px-3 py-2.5 rounded-xl border border-slate-700 text-sm focus:border-emerald-500 focus:outline-none"
               />
+            </div>
+
+            <div>
+              <label className="block text-slate-300 font-bold mb-1">
+                Adresse exacte / Repère <span className="text-red-400">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                placeholder="Boulevard, carrefour ou repère"
+                value={adresse}
+                onChange={(e) => setAdresse(e.target.value)}
+                className="w-full bg-slate-800 text-white px-3 py-2.5 rounded-xl border border-slate-700 text-sm focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Horaires & Garde (Oui/Non) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+            <div className="space-y-1.5">
+              <label className="block text-slate-300 font-bold">
+                Horaires d&apos;ouverture <span className="text-red-400">*</span>
+              </label>
+              <div className="relative">
+                <Clock className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: 24h/24 ou 08h00 - 22h00"
+                  value={horaires}
+                  onChange={(e) => setHoraires(e.target.value)}
+                  className="w-full bg-slate-800 text-white pl-9 pr-3 py-2.5 rounded-xl border border-slate-700 text-sm focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {['24h/24', '07h30 - 21h30', '08h00 - 20h00'].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setHoraires(preset)}
+                    className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 hover:text-white border border-slate-700 transition-colors cursor-pointer"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="space-y-1.5">
               <label className="block text-slate-300 font-bold">
-                Adresse géographique <span className="text-emerald-400">*</span>
+                Statut de garde actuel
               </label>
-              <div className="relative">
-                <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-3.5 pointer-events-none" />
-                <input
-                  type="text"
-                  required
-                  placeholder="Ex: Boulevard du 13 Janvier, Lomé"
-                  value={adresse}
-                  onChange={(e) => setAdresse(e.target.value)}
-                  className="w-full bg-slate-800 text-white pl-9 pr-3 py-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-500 shadow-inner"
-                />
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setGarde(true)}
+                  className={`py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    garde
+                      ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300 shadow-inner'
+                      : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Moon
+                    className={`w-4 h-4 ${
+                      garde ? 'text-emerald-400' : 'text-slate-500'
+                    }`}
+                  />
+                  <span>Oui (De garde)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setGarde(false)}
+                  className={`py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    !garde
+                      ? 'bg-slate-700/60 border-slate-500 text-white shadow-inner'
+                      : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Sun
+                    className={`w-4 h-4 ${
+                      !garde ? 'text-amber-400' : 'text-slate-500'
+                    }`}
+                  />
+                  <span>Non</span>
+                </button>
               </div>
             </div>
           </div>
 
-          {/* 3. GPS (Bouton Ma position) */}
-          <div className="space-y-2 bg-slate-800/60 border border-slate-700/60 rounded-2xl p-3.5">
-            <div className="flex items-center justify-between">
-              <label className="block text-slate-300 font-bold">
-                Coordonnées GPS (Position sur la carte)
-              </label>
+          {/* Localisation GPS */}
+          <div className="space-y-2 pt-2 border-t border-slate-800/80">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-blue-400" />
+                Coordonnées GPS officielles <span className="text-red-400">*</span>
+              </span>
               <button
                 type="button"
                 onClick={handleDetectGps}
                 disabled={gpsLoading}
-                className="px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 disabled:opacity-50 text-[11px] font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-md"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 disabled:opacity-50 text-xs font-bold transition-all cursor-pointer active:scale-95 self-start sm:self-auto"
+                title="Remplir automatiquement Latitude et Longitude avec le GPS"
               >
                 {gpsLoading ? (
                   <>
@@ -230,25 +688,38 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
-                <span className="text-[10px] text-slate-400 block mb-1">Latitude :</span>
+                <label className="block text-slate-300 font-bold mb-1">
+                  Latitude <span className="text-red-400">*</span>
+                </label>
                 <input
                   type="number"
                   step="any"
+                  required
+                  placeholder="Ex: 6.1319"
                   value={lat}
-                  onChange={(e) => setLat(parseFloat(e.target.value))}
-                  className="w-full bg-slate-900 text-white px-2.5 py-2 rounded-lg border border-slate-700 text-xs font-mono focus:outline-none focus:border-emerald-500"
+                  onChange={(e) =>
+                    setLat(e.target.value === '' ? '' : Number(e.target.value))
+                  }
+                  className="w-full bg-slate-800 text-white font-mono px-3 py-2.5 rounded-xl border border-slate-700 text-sm focus:border-emerald-500 focus:outline-none"
                 />
               </div>
+
               <div>
-                <span className="text-[10px] text-slate-400 block mb-1">Longitude :</span>
+                <label className="block text-slate-300 font-bold mb-1">
+                  Longitude <span className="text-red-400">*</span>
+                </label>
                 <input
                   type="number"
                   step="any"
+                  required
+                  placeholder="Ex: 1.2228"
                   value={lng}
-                  onChange={(e) => setLng(parseFloat(e.target.value))}
-                  className="w-full bg-slate-900 text-white px-2.5 py-2 rounded-lg border border-slate-700 text-xs font-mono focus:outline-none focus:border-emerald-500"
+                  onChange={(e) =>
+                    setLng(e.target.value === '' ? '' : Number(e.target.value))
+                  }
+                  className="w-full bg-slate-800 text-white font-mono px-3 py-2.5 rounded-xl border border-slate-700 text-sm focus:border-emerald-500 focus:outline-none"
                 />
               </div>
             </div>
@@ -260,110 +731,136 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
               </div>
             )}
           </div>
+        </div>
+      </div>
 
-          {/* 4. Téléphone direct de garde */}
-          <div className="space-y-1.5">
-            <label className="block text-slate-300 font-bold">
-              Numéro de téléphone de garde <span className="text-emerald-400">*</span>
+      {/* 3. Pièces justificatives & Photo */}
+      <div className="p-4 bg-slate-800/40 rounded-2xl border border-slate-800 space-y-3">
+        <h3 className="text-xs font-black uppercase text-amber-400 tracking-wider flex items-center gap-1.5">
+          <FileText className="w-3.5 h-3.5" />
+          Pièces justificatives (Sécurité & Agrément)
+        </h3>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div>
+            <label className="block text-slate-300 font-bold mb-1">
+              Justificatif : Licence / Autorisation d&apos;exploitation
             </label>
-            <div className="relative">
-              <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-3.5 pointer-events-none" />
+            <label className="border-2 border-dashed border-slate-700 hover:border-slate-500 rounded-xl p-3 flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors bg-slate-800/60 min-h-[75px]">
+              <Upload className="w-4 h-4 text-amber-400" />
+              <span className="text-[11px] text-slate-300 text-center">
+                {piecePreview ? 'Document joint ✓' : 'Télécharger justificatif'}
+              </span>
               <input
-                type="tel"
-                required
-                placeholder="Ex: +228 90 12 34 56"
-                value={tel}
-                onChange={(e) => setTel(e.target.value)}
-                className="w-full bg-slate-800 text-white pl-9 pr-3 py-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-500 shadow-inner"
+                type="file"
+                accept="image/*,.pdf"
+                onChange={(e) => handleFileUpload(e, setPiecePreview)}
+                className="hidden"
               />
-            </div>
+            </label>
           </div>
 
-          {/* 5. Garde (oui/non) */}
-          <div className="space-y-1.5">
-            <label className="block text-slate-300 font-bold">
-              Statut de garde actuel <span className="text-emerald-400">*</span>
+          <div>
+            <label className="block text-slate-300 font-bold mb-1">
+              Photo de la devanture
             </label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setGarde(true)}
-                className={`py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                  garde
-                    ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300 shadow-inner'
-                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
-                }`}
-              >
-                <Moon className={`w-4 h-4 ${garde ? 'text-emerald-400' : 'text-slate-500'}`} />
-                <span>Oui (De garde)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setGarde(false)}
-                className={`py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                  !garde
-                    ? 'bg-slate-700/60 border-slate-500 text-white shadow-inner'
-                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
-                }`}
-              >
-                <Sun className={`w-4 h-4 ${!garde ? 'text-amber-400' : 'text-slate-500'}`} />
-                <span>Non (Hors garde)</span>
-              </button>
-            </div>
-          </div>
-
-          {/* 6. Horaires */}
-          <div className="space-y-1.5">
-            <label className="block text-slate-300 font-bold">
-              Horaires d'ouverture <span className="text-emerald-400">*</span>
-            </label>
-            <div className="relative">
-              <Clock className="w-4 h-4 text-slate-400 absolute left-3 top-3.5 pointer-events-none" />
+            <label className="border-2 border-dashed border-slate-700 hover:border-slate-500 rounded-xl p-3 flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors bg-slate-800/60 min-h-[75px]">
+              <Upload className="w-4 h-4 text-emerald-400" />
+              <span className="text-[11px] text-slate-300 text-center">
+                {devanturePreview ? 'Photo ajoutée ✓' : 'Télécharger photo devanture'}
+              </span>
               <input
-                type="text"
-                required
-                placeholder="Ex: 24h/24 ou 08h00 - 22h00"
-                value={horaires}
-                onChange={(e) => setHoraires(e.target.value)}
-                className="w-full bg-slate-800 text-white pl-9 pr-3 py-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-emerald-500 shadow-inner"
+                type="file"
+                accept="image/*"
+                onChange={(e) => handleFileUpload(e, setDevanturePreview)}
+                className="hidden"
               />
-            </div>
-            <div className="flex gap-2 pt-1">
-              {['24h/24', '07h30 - 21h30', '08h00 - 20h00'].map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setHoraires(preset)}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 hover:text-white border border-slate-700 transition-colors cursor-pointer"
-                >
-                  {preset}
-                </button>
-              ))}
-            </div>
+            </label>
           </div>
+        </div>
+      </div>
 
-          {/* Submit Button */}
-          <div className="pt-2">
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold text-sm shadow-lg shadow-emerald-600/30 transition-all cursor-pointer flex items-center justify-center gap-2 active:scale-98"
-            >
-              {isSubmitting ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Enregistrement en cours...</span>
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Enregistrer mon officine</span>
-                </>
-              )}
-            </button>
+      {isPending25kMode && (
+        <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-xs text-amber-300 flex items-start gap-2">
+          <Clock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <span>
+            <strong>Contrôle de vérification :</strong> Votre compte sera
+            vérifié par l&apos;administration EFA GARDE sous 24h avant activation
+            de votre accès au tableau de bord.
+          </span>
+        </div>
+      )}
+
+      {/* Submit */}
+      <button
+        type="submit"
+        disabled={isSubmitting}
+        className="w-full min-h-[50px] py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm shadow-xl shadow-emerald-600/30 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 disabled:opacity-60"
+      >
+        {isSubmitting ? (
+          <>
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>
+              {isSuperAdminMode
+                ? 'Création officielle en cours...'
+                : 'Envoi du dossier officiel...'}
+            </span>
+          </>
+        ) : (
+          <>
+            <ShieldCheck className="w-5 h-5" />
+            <span>
+              {isSuperAdminMode
+                ? 'Enregistrer et activer la pharmacie'
+                : isPending25kMode
+                ? 'Soumettre mon inscription officielle'
+                : 'Enregistrer mon officine'}
+            </span>
+          </>
+        )}
+      </button>
+    </form>
+  );
+
+  if (variant === 'embedded') {
+    return formBody;
+  }
+
+  return (
+    <div className="fixed inset-0 z-[1500] bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+      <div className="bg-slate-900 border border-slate-700/80 rounded-3xl max-w-2xl w-full p-5 sm:p-7 shadow-2xl relative my-auto max-h-[92vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
+        {/* Close Button */}
+        <button
+          onClick={onClose}
+          type="button"
+          className="absolute top-5 right-5 text-slate-400 hover:text-white p-2 rounded-xl hover:bg-slate-800 transition-colors cursor-pointer"
+        >
+          <X className="w-5 h-5" />
+        </button>
+
+        {/* Modal Header */}
+        <div className="mb-5 space-y-1 pr-8">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+            <PlusCircle className="w-3.5 h-3.5 text-emerald-400" />
+            <span>
+              {isSuperAdminMode
+                ? 'Enregistrement Officine Complet'
+                : 'Nouvelle Officine'}
+            </span>
           </div>
-        </form>
+          <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight">
+            {isSuperAdminMode
+              ? '➕ Ajouter une pharmacie (Formulaire complet)'
+              : '➕ Enregistrer ma pharmacie'}
+          </h2>
+          <p className="text-xs text-slate-400">
+            {isSuperAdminMode
+              ? "Création directe avec UUID unique en mode AFFICHAGE SIMPLE (badge gris en bas de liste, prête pour la carte et la connexion)."
+              : 'Renseignez les coordonnées et agréments officiels de votre officine sur le réseau EFA GARDE Lomé.'}
+          </p>
+        </div>
+
+        {formBody}
       </div>
     </div>
   );

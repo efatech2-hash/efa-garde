@@ -282,10 +282,10 @@ export const PaiementInscriptionPage: React.FC<PaiementInscriptionPageProps> = (
               <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs space-y-1">
                 <div className="font-bold flex items-center gap-1.5">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  <span>Demande transmise au Super Administrateur !</span>
+                  <span>Demande enregistrée avec succès !</span>
                 </div>
                 <p className="text-[11px] text-slate-300">
-                  Après confirmation de votre paiement, l'administrateur vous transmettra votre code à 4 chiffres sur WhatsApp. Saisissez-le ci-dessous.
+                  Après confirmation de votre paiement, l'équipe EFA GARDE vous transmettra votre code à 4 chiffres sur WhatsApp. Saisissez-le ci-dessous.
                 </p>
               </div>
             )}
@@ -297,7 +297,7 @@ export const PaiementInscriptionPage: React.FC<PaiementInscriptionPageProps> = (
                 <span>2. Déblocage : Saisissez votre code 4 chiffres</span>
               </div>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                Entrez le code secret à 4 chiffres généré et envoyé par le Super Administrateur sur WhatsApp après réception de votre paiement.
+                Entrez le code secret à 4 chiffres envoyé sur WhatsApp par l'équipe EFA GARDE après réception de votre paiement.
               </p>
 
               <div className="space-y-1">

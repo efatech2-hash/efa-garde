@@ -215,7 +215,7 @@ export const SubscriptionCountdown: React.FC<SubscriptionCountdownProps> = ({
               Compte à Rebours Abonnement
             </span>
             <span className="text-xs font-bold text-white">
-              Synchronisé en direct avec le Super Admin
+              Statut de votre abonnement en direct
             </span>
           </div>
         </div>

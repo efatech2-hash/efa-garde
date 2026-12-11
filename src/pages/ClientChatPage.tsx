@@ -1278,7 +1278,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
           <div className="p-3 max-w-5xl mx-auto w-full flex flex-col sm:flex-row items-center justify-between gap-2 text-slate-700">
             <span className="text-xs sm:text-sm font-semibold text-center sm:text-left">
               {!isPharmaSubActive
-                ? "Messagerie et envoi de photos verrouillés : cette pharmacie est en mode Affichage Simple (validation Super Admin requise). Vous pouvez l'appeler ou ouvrir l'itinéraire."
+                ? "Messagerie et envoi de photos verrouillés : cette pharmacie est en mode Affichage Simple. Vous pouvez l'appeler ou ouvrir l'itinéraire."
                 : "Le chat direct est réservé aux pharmacies actuellement de garde et actives."}
             </span>
             <button

@@ -150,28 +150,13 @@ export const AuthClient: React.FC<AuthClientProps> = ({
       setTimeout(() => {
         onSuccess();
       }, recoveredExisting ? 1100 : 700);
-    } catch (err) {
-      console.warn('Erreur inscription client:', err);
-      const rawStoredId =
-        localStorage.getItem('client_id') ||
-        localStorage.getItem('efa_client_id');
-      const fallbackId = isValidUuid(rawStoredId)
-        ? rawStoredId.trim()
-        : crypto.randomUUID();
-      localStorage.setItem('client_id', fallbackId);
-      localStorage.setItem('efa_client_id', fallbackId);
-      localStorage.setItem('efa_client_nom', cleanNom);
-      localStorage.setItem('efa_client_whatsapp', phoneNorm.canonical);
-      setSession({
-        role: 'client',
-        phone: phoneNorm.canonical,
-        pharmacieNom: cleanNom,
-        createdAt: new Date().toISOString(),
-      });
-      localStorage.setItem('role', 'client');
-      localStorage.setItem('efa_garde_role', 'client');
+    } catch (err: any) {
+      console.error('Erreur inscription client:', err);
+      setError(
+        err?.message ||
+          "Impossible d'enregistrer votre compte pour le moment. Vérifiez votre connexion Internet et réessayez."
+      );
       setLoading(false);
-      onSuccess();
     }
   };
 

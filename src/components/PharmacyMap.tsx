@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import { Pharmacie } from '../types';
 import { LOME_CENTER, getDistance, formatDistanceShort } from '../utils/geo';
-import { getSupabaseClient, fetchGardePlanningStatus } from '../services/store';
+import { getSupabaseClient, fetchGardePlanningStatus, getPharmacyListTier } from '../services/store';
 import { isNetworkFetchError } from '../lib/supabase.ts';
 import { Target, AlertCircle } from 'lucide-react';
 
@@ -201,34 +201,14 @@ export const PharmacyMap: React.FC<PharmacyMapProps> = ({
       }
 
       // Règles visuelles par abonnement et statut (sans filtre is_verified / statut_validation)
-      const isActivePharma = p.is_active !== false;
       const isGarde = Boolean(p.is_garde ?? p.is_online);
-      const planStr = String(p.plan || '').toLowerCase();
-      const isStarYellow = Boolean(
-        p.etoile_doree ||
-          p.is_premium ||
-          planStr === 'populaire_mensuel' ||
-          planStr === 'populaire_annuel' ||
-          planStr.includes('star')
-      );
-      const isPaidGreen =
-        !isStarYellow &&
-        Boolean(
-          p.subscription_status === 'active' ||
-            p.is_registered ||
-            planStr === 'register' ||
-            planStr === 'annual' ||
-            planStr === '60k' ||
-            planStr === 'top' ||
-            planStr.includes('enregistrement') ||
-            planStr.includes('annuel')
-        );
+      const tier = getPharmacyListTier(p);
 
       let bgClass = 'bg-slate-600 border-slate-400 text-slate-200';
       let ringHtml = '';
 
-      if (isStarYellow) {
-        // JAUNE BRILLANT + etoile_doree=true (star_mensuel + paye_valide)
+      if (tier === 0) {
+        // JAUNE BRILLANT + etoile_doree=true (PLAN STAR paye_valide)
         bgClass =
           'bg-gradient-to-tr from-yellow-400 via-amber-300 to-yellow-500 border-yellow-100 text-slate-950 shadow-xl shadow-yellow-400/70';
         ringHtml = `
@@ -237,13 +217,13 @@ export const PharmacyMap: React.FC<PharmacyMapProps> = ({
           </span>
           <span class="absolute -inset-1.5 rounded-full bg-yellow-400/50 marker-pulse -z-10"></span>
         `;
-      } else if (isPaidGreen) {
-        // VERT (enregistrement_25k / annuel + paye_valide)
+      } else if (tier === 1) {
+        // VERT (Abonnement normal payé 90.000F/an + ACTIVE)
         bgClass =
           'bg-emerald-500 border-emerald-300 text-white shadow-lg shadow-emerald-500/50';
         ringHtml = `<span class="absolute -inset-1 rounded-full bg-emerald-400/35 marker-pulse -z-10"></span>`;
       } else {
-        // GRIS (sans abonnement)
+        // GRIS (25.000F AFFICHAGE SIMPLE ou sans abonnement : en bas de liste)
         bgClass = 'bg-slate-600 border-slate-400 text-slate-200 opacity-95';
       }
 

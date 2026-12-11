@@ -191,9 +191,7 @@ export const PharmaStatsPage: React.FC<PharmaStatsPageProps> = ({
           >
             <ArrowLeft className="w-4 h-4" />
             <span>
-              {isSuperAdmin && !session?.pharmaId
-                ? 'Retour Super Admin'
-                : 'Retour Dashboard'}
+              Retour Tableau de bord
             </span>
           </button>
 

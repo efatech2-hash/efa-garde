@@ -321,36 +321,44 @@ export function getPharmacyListTier(p: Partial<Pharmacie> | null | undefined): 0
   if (!p) return 2;
   const planStr = String(p.plan || '').toLowerCase();
   const subPlanStr = String(p.subscription_plan || '').toLowerCase();
+  const subUpper = String(p.subscription_status || '').trim().toUpperCase();
+  const isSimpleOrExpired =
+    subUpper === 'AFFICHAGE_SIMPLE' ||
+    subUpper === 'EXPIRED' ||
+    subUpper === 'INACTIVE';
 
   // 0 = JAUNE (PLAN STAR mensuel 15.000F + PLAN STAR annuel 140.000F)
   const isStarYellow = Boolean(
-    p.etoile_doree ||
-      p.is_premium ||
-      subPlanStr === 'premium' ||
-      planStr === 'populaire_mensuel' ||
-      planStr === 'populaire_annuel' ||
-      planStr.includes('star') ||
-      planStr === 'top'
+    !isSimpleOrExpired &&
+      (p.etoile_doree ||
+        p.is_premium ||
+        subPlanStr === 'premium' ||
+        planStr === 'populaire_mensuel' ||
+        planStr === 'populaire_annuel' ||
+        planStr.includes('star') ||
+        planStr === 'top')
   );
   if (isStarYellow) return 0;
 
-  // 1 = VERT (90.000F/an / Enregistrement 25.000F / abonnement actif standard)
-  const subUpper = String(p.subscription_status || '').toUpperCase();
+  // 1 = VERT (Abonnement normal payé : 90.000F/an ou abonnement ACTIVE hors 25.000F)
+  const is25kOnlyPlan =
+    planStr === 'register' ||
+    planStr.includes('enregistrement') ||
+    planStr.includes('25k');
+  const hasNormalPaidPlan =
+    planStr === 'annual' ||
+    planStr === '60k' ||
+    planStr === '90k' ||
+    planStr.includes('annuel') ||
+    planStr.includes('annual') ||
+    planStr.includes('standard');
   const isPaidGreen = Boolean(
-    subUpper === 'ACTIVE' ||
-      p.is_registered ||
-      subPlanStr === 'basic' ||
-      planStr === 'register' ||
-      planStr === 'annual' ||
-      planStr === '60k' ||
-      planStr === '90k' ||
-      planStr.includes('enregistrement') ||
-      planStr.includes('annuel') ||
-      planStr.includes('annual')
+    !isSimpleOrExpired &&
+      (hasNormalPaidPlan || (subUpper === 'ACTIVE' && !is25kOnlyPlan))
   );
   if (isPaidGreen) return 1;
 
-  // 2 = GRIS (Gratuit / sans abonnement)
+  // 2 = GRIS (25.000F AFFICHAGE SIMPLE ou gratuit : en bas de liste, sans tchat/photos)
   return 2;
 }
 
@@ -514,14 +522,11 @@ function isPaidGreenPlanName(plan?: string | null): boolean {
   if (!plan) return false;
   const p = plan.toLowerCase();
   return (
-    p.includes('enregistrement') ||
-    p.includes('25k') ||
     p.includes('annuel') ||
     p.includes('annual') ||
     p.includes('90k') ||
     p.includes('60k') ||
-    p === 'register' ||
-    p === 'basic'
+    p.includes('standard')
   );
 }
 
@@ -655,25 +660,36 @@ function applyAbonnementsToPharmacies(
     }
 
     const greenMatch = matches.find(
-      (a) => isPaidGreenPlanName(a.plan) || !a.plan
+      (a) =>
+        isPaidGreenPlanName(a.plan) ||
+        (Number(a.montant) >= 60000 && !String(a.plan || '').toLowerCase().includes('25'))
     );
     if (greenMatch) {
-      const lowerPlan = (greenMatch.plan || '').toLowerCase();
       return {
         ...p,
-        plan:
-          lowerPlan.includes('annuel') ||
-          lowerPlan.includes('annual') ||
-          lowerPlan.includes('90') ||
-          lowerPlan.includes('60')
-            ? 'annual'
-            : p.plan && p.plan !== 'free'
-            ? p.plan
-            : 'register',
+        plan: 'annual',
         is_registered: true,
         subscription_plan: p.subscription_plan || 'basic',
         subscription_status: currentStatus,
         subscription_end_at: greenMatch.expire_le || p.subscription_end_at,
+      };
+    }
+
+    const reg25kMatch = matches.find((a) => {
+      const lp = String(a.plan || '').toLowerCase();
+      return (
+        lp.includes('25') ||
+        lp.includes('enregistrement') ||
+        lp === 'register' ||
+        Number(a.montant) === 25000
+      );
+    });
+    if (reg25kMatch) {
+      return {
+        ...p,
+        plan: p.plan && p.plan !== 'free' ? p.plan : 'register',
+        is_registered: true,
+        subscription_status: currentStatus,
       };
     }
 
@@ -1290,13 +1306,21 @@ export async function createPharmacySuperAdmin(input: {
   adresse?: string;
   horaires?: string;
   email_pro?: string;
+  mot_de_passe?: string;
   titulaire?: string;
+  ifu?: string;
+  numero_ordre?: string;
+  piece_url?: string;
+  photo_url?: string;
+  is_garde?: boolean;
   lat?: number;
   lng?: number;
 }): Promise<Pharmacie> {
   const now = new Date().toISOString();
   const newId = generateUuid();
   const cleanPhone = String(input.phone || '').trim();
+  const cleanEmail = input.email_pro?.trim().toLowerCase() || undefined;
+  const gardeFlag = Boolean(input.is_garde);
   const newPharma: Pharmacie = {
     id: newId,
     nom: input.nom.trim(),
@@ -1305,17 +1329,23 @@ export async function createPharmacySuperAdmin(input: {
     quartier: (input.quartier || 'Lomé').trim(),
     adresse: (input.adresse || '').trim(),
     horaires: (input.horaires || '24h/24').trim(),
-    email_pro: input.email_pro?.trim() || undefined,
+    email_pro: cleanEmail,
+    mot_de_passe: input.mot_de_passe?.trim() || undefined,
     titulaire: input.titulaire?.trim() || 'Titulaire Officine',
+    numero_ordre: input.numero_ordre?.trim().toUpperCase() || undefined,
+    piece_url: input.piece_url || undefined,
+    photo_url: input.photo_url || undefined,
     lat: Number.isFinite(input.lat) ? Number(input.lat) : 6.1319,
     lng: Number.isFinite(input.lng) ? Number(input.lng) : 1.2228,
-    plan: 'free',
+    plan: 'register',
     subscription_status: 'AFFICHAGE_SIMPLE',
-    is_online: false,
-    is_garde: false,
+    is_registered: true,
+    is_online: gardeFlag,
+    is_garde: gardeFlag,
     is_active: true,
     is_verified: true,
     is_pending: false,
+    prix: 25000,
     created_at: now,
     updated_at: now,
   };
@@ -1323,7 +1353,7 @@ export async function createPharmacySuperAdmin(input: {
   try {
     const sb = getSupabaseClient();
     if (sb) {
-      const fullPayload: Record<string, any> = {
+      const payload: Record<string, any> = {
         id: newId,
         nom: newPharma.nom,
         phone: cleanPhone,
@@ -1332,37 +1362,56 @@ export async function createPharmacySuperAdmin(input: {
         horaires: newPharma.horaires,
         lat: newPharma.lat,
         lng: newPharma.lng,
-        email_pro: newPharma.email_pro || null,
+        email_pro: cleanEmail || null,
+        mot_de_passe: newPharma.mot_de_passe || null,
         titulaire: newPharma.titulaire,
-        plan: 'free',
+        numero_ordre: newPharma.numero_ordre || null,
+        ifu: input.ifu?.trim() || null,
+        piece_url: newPharma.piece_url || null,
+        photo_url: newPharma.photo_url || null,
+        plan: 'register',
         subscription_status: 'AFFICHAGE_SIMPLE',
+        is_registered: true,
         is_active: true,
         is_verified: true,
-        is_garde: false,
+        is_garde: gardeFlag,
         created_at: now,
         updated_at: now,
       };
-      let { error } = await sb.from('pharmacies').insert([fullPayload]);
-      if (error) {
-        const minRes = await sb.from('pharmacies').insert([
-          {
-            id: newId,
-            nom: newPharma.nom,
-            phone: cleanPhone,
-            adresse: newPharma.adresse,
-            quartier: newPharma.quartier,
-            lat: newPharma.lat,
-            lng: newPharma.lng,
-            subscription_status: 'AFFICHAGE_SIMPLE',
-            is_active: true,
-            is_verified: true,
-            is_garde: false,
-            created_at: now,
-          },
-        ]);
-        if (minRes.error) {
-          throw new Error(minRes.error.message);
+
+      // Retrait progressif d'une colonne absente si schéma Supabase partiel
+      let attemptPayload = { ...payload };
+      let insertErr: any = null;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const res = await sb.from('pharmacies').insert([attemptPayload]);
+        if (!res.error) {
+          insertErr = null;
+          break;
         }
+        insertErr = res.error;
+        const msg = String(res.error.message || '');
+        const colMatch =
+          msg.match(/Could not find the '([^']+)' column/i) ||
+          msg.match(/column "([^"]+)" of relation/i);
+        if (colMatch?.[1] && Object.prototype.hasOwnProperty.call(attemptPayload, colMatch[1])) {
+          delete attemptPayload[colMatch[1]];
+          continue;
+        }
+        break;
+      }
+
+      if (insertErr) {
+        throw new Error(insertErr.message || 'Erreur lors de la création dans Supabase.');
+      }
+
+      if (cleanEmail) {
+        await registerUserInDB({
+          email: cleanEmail,
+          nom: newPharma.titulaire || newPharma.nom,
+          role: 'pharma',
+          telephone: cleanPhone,
+          pharmacie_id: newId,
+        });
       }
     }
   } catch (err: any) {
@@ -1859,7 +1908,7 @@ export async function fetchClients(): Promise<Client[]> {
 
 export function getClientDisplayName(clientId: string): string {
   if (!clientId) return '';
-  if (isSuperAdminId(clientId)) return 'Super Admin EFA';
+  if (isSuperAdminId(clientId)) return 'Support EFA GARDE';
   const normalizedTarget = clientId.replace(/^client-/, '').trim();
   const matched = memoryClients.find(
     (c) =>
@@ -2179,7 +2228,14 @@ export async function registerNewOrRecoverClientInDB(data: {
     return { client: recoveredObj, recoveredExisting: true };
   }
 
-  // 2. Nouveau numéro -> Création du compte unique dans public.clients
+  // 2. Nouveau numéro -> Création obligatoire du compte unique dans Supabase public.clients
+  const sb = getSupabaseClient();
+  if (!sb) {
+    throw new Error(
+      "Connexion à la base de données impossible. Vérifiez votre connexion Internet et réessayez."
+    );
+  }
+
   const targetId = generateUuid();
   let clientId = targetId;
   let finalNom = cleanNom;
@@ -2187,90 +2243,94 @@ export async function registerNewOrRecoverClientInDB(data: {
   let finalEmail: string | undefined = cleanEmail || undefined;
   let finalDate = now;
   let isNewClient = false;
-  let recoveredOnRace = false;
 
-  try {
-    const sb = getSupabaseClient();
-    if (sb) {
-      const insertPayload: Record<string, any> = {
-        id: targetId,
-        nom: cleanNom,
-        telephone: cleanPhone,
-        numero_whatsapp: cleanPhone,
-        email: cleanEmail || null,
-        created_at: now,
-      };
+  const attemptPayload: Record<string, any> = {
+    id: targetId,
+    nom: cleanNom,
+    telephone: cleanPhone,
+    numero_whatsapp: cleanPhone,
+    date_inscription: now,
+    created_at: now,
+  };
+  if (cleanEmail) {
+    attemptPayload.email = cleanEmail;
+  }
 
-      const { data: insertedRow, error: insertErr } = await sb
-        .from('clients')
-        .insert([insertPayload])
-        .select('*')
-        .maybeSingle();
+  let insertedRow: any = null;
+  let lastError: any = null;
 
-      if (!insertErr && insertedRow) {
-        const mapped = mapRowToClient(insertedRow);
-        clientId = mapped.id;
-        finalNom = mapped.nom || cleanNom;
-        finalPhone = mapped.telephone || cleanPhone;
-        finalEmail = mapped.email || cleanEmail || undefined;
-        finalDate = mapped.created_at || mapped.date_inscription || now;
-        isNewClient = true;
-      } else if (
-        insertErr &&
-        (insertErr.code === '23505' ||
-          insertErr.message?.toLowerCase().includes('duplicate'))
-      ) {
-        const { client: existingAfterRace } = await findClientByPhoneInDB(cleanPhone);
-        if (existingAfterRace) {
-          persistClientSessionLocally(existingAfterRace, false);
-          return { client: existingAfterRace, recoveredExisting: true };
-        }
-        recoveredOnRace = true;
-      } else if (insertErr) {
-        // Fallback schéma legacy (si colonne telephone ou email absente)
-        const legacyPayload: Record<string, any> = {
-          id: targetId,
-          nom: cleanNom,
-          numero_whatsapp: cleanPhone,
-          date_inscription: now,
-          created_at: now,
-        };
-        if (!insertErr.message?.toLowerCase().includes('telephone')) {
-          legacyPayload.telephone = cleanPhone;
-        }
-        if (!insertErr.message?.toLowerCase().includes('email') && cleanEmail) {
-          legacyPayload.email = cleanEmail;
-        }
-        const { data: legacyInserted, error: legacyErr } = await sb
-          .from('clients')
-          .insert([legacyPayload])
-          .select('*')
-          .maybeSingle();
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const { data: rowData, error: insertErr } = await sb
+      .from('clients')
+      .insert([attemptPayload])
+      .select('*')
+      .maybeSingle();
 
-        if (!legacyErr && legacyInserted) {
-          const mapped = mapRowToClient(legacyInserted);
-          clientId = mapped.id;
-          finalNom = mapped.nom || cleanNom;
-          finalPhone = mapped.telephone || cleanPhone;
-          isNewClient = true;
-        } else if (legacyErr) {
-          console.warn('[EFA GARDE] INSERT clients:', legacyErr.message);
-        }
-      }
+    if (!insertErr) {
+      insertedRow = rowData;
+      lastError = null;
+      break;
+    }
 
-      if (isNewClient) {
-        await registerUserInDB({
-          auth_user_id: isValidUuid(clientId) ? clientId : null,
-          email: finalEmail || null,
-          nom: finalNom,
-          role: 'client',
-          telephone: finalPhone,
-        });
+    lastError = insertErr;
+    const msg = String(insertErr.message || '');
+    const lowerMsg = msg.toLowerCase();
+
+    if (insertErr.code === '23505' || lowerMsg.includes('duplicate')) {
+      const { client: existingAfterRace } = await findClientByPhoneInDB(cleanPhone);
+      if (existingAfterRace) {
+        persistClientSessionLocally(existingAfterRace, false);
+        return { client: existingAfterRace, recoveredExisting: true };
       }
     }
-  } catch (err) {
-    console.warn('[EFA] registerNewOrRecoverClientInDB Supabase warning:', err);
+
+    const missingColMatch =
+      msg.match(/Could not find the '([^']+)' column/i) ||
+      msg.match(/column "([^"]+)" of relation/i);
+    if (missingColMatch?.[1]) {
+      const missingCol = missingColMatch[1];
+      if (Object.prototype.hasOwnProperty.call(attemptPayload, missingCol)) {
+        delete attemptPayload[missingCol];
+        if (missingCol === 'telephone' && !attemptPayload.numero) {
+          attemptPayload.numero = cleanPhone;
+        }
+        continue;
+      }
+    }
+
+    // Si la colonne numero est requise ou NOT NULL
+    if (lowerMsg.includes('numero') && !attemptPayload.numero) {
+      attemptPayload.numero = cleanPhone;
+      continue;
+    }
+
+    break;
   }
+
+  if (lastError) {
+    console.error('[EFA GARDE] INSERT clients échoué:', lastError.message, lastError);
+    throw new Error(
+      `Impossible d'enregistrer votre compte dans la base de données (${lastError.message}). Veuillez réessayer.`
+    );
+  }
+
+  if (insertedRow) {
+    const mapped = mapRowToClient(insertedRow);
+    clientId = mapped.id;
+    finalNom = mapped.nom || cleanNom;
+    finalPhone = mapped.telephone || cleanPhone;
+    finalEmail = mapped.email || cleanEmail || undefined;
+    finalDate = mapped.created_at || mapped.date_inscription || now;
+  }
+  isNewClient = true;
+
+  await registerUserInDB({
+    auth_user_id: isValidUuid(clientId) ? clientId : null,
+    email: finalEmail || null,
+    nom: finalNom,
+    role: 'client',
+    telephone: finalPhone,
+  });
 
   const clientObj: Client = {
     id: clientId,
@@ -2284,7 +2344,7 @@ export async function registerNewOrRecoverClientInDB(data: {
   };
 
   persistClientSessionLocally(clientObj, isNewClient);
-  return { client: clientObj, recoveredExisting: recoveredOnRace };
+  return { client: clientObj, recoveredExisting: false };
 }
 
 export async function registerClientInDB(data: {
@@ -2906,15 +2966,18 @@ export async function validateSubscriptionPaymentAndGenerateCode(
           !isStar && !isAnnual90k && effectiveMontant <= 25000;
         const pharmaUpdate: Record<string, any> = {
           is_active: true,
+          is_registered: true,
           plan: pharmaPlanValue,
-          subscription_plan: isStar ? 'premium' : 'basic',
           subscription_status: isRegistrationOnly25k ? 'AFFICHAGE_SIMPLE' : 'ACTIVE',
           subscription_end_at: effectiveExpireLe,
           updated_at: now,
         };
         if (isStar) {
+          pharmaUpdate.subscription_plan = 'premium';
           pharmaUpdate.etoile_doree = true;
           pharmaUpdate.is_premium = true;
+        } else if (!isRegistrationOnly25k) {
+          pharmaUpdate.subscription_plan = 'basic';
         }
         let { error: pharmaErr } = await sb
           .from('pharmacies')
@@ -4077,7 +4140,7 @@ export function addMessage(
     );
     if (targetPharma && !isPharmacyChatSubscriptionActive(targetPharma)) {
       throw new Error(
-        'Messagerie verrouillée : cette pharmacie est en mode AFFICHAGE SIMPLE (activation Super Admin requise).'
+        'Messagerie verrouillée : cette pharmacie est en mode AFFICHAGE SIMPLE (abonnement actif requis).'
       );
     }
   }
