@@ -1,43 +1,24 @@
 -- ==============================================================================
 -- EFA GARDE - HARDENING VUE PUBLIQUE CARTE (EXCLUSION MOT DE PASSE / PIÈCES)
--- - Recrée public.view_pharmacies_garde sans exposer mot_de_passe, piece_url, ifu
--- - Maintient 100% des colonnes attendues par la carte et les abonnements
+-- - Recrée dynamiquement public.view_pharmacies_garde à partir des colonnes
+--   réelles de public.pharmacies, en excluant les champs sensibles
+--   (mot_de_passe, piece_url, ifu, numero_ordre).
 -- ==============================================================================
 
-DROP VIEW IF EXISTS public.view_pharmacies_garde;
-CREATE VIEW public.view_pharmacies_garde AS
-SELECT
-  id,
-  nom,
-  quartier,
-  adresse,
-  phone,
-  lat,
-  lng,
-  is_active,
-  is_verified,
-  is_garde,
-  is_registered,
-  is_premium,
-  etoile_doree,
-  is_always_visible,
-  position,
-  badge,
-  plan,
-  prix,
-  subscription_plan,
-  subscription_status,
-  subscription_start_at,
-  subscription_end_at,
-  subscription_end,
-  subscription_days_left,
-  photo_url,
-  horaires,
-  titulaire,
-  email_pro,
-  created_at,
-  updated_at
-FROM public.pharmacies
-WHERE is_active = true;
+DO $$
+DECLARE
+  col_list TEXT;
+BEGIN
+  SELECT string_agg(quote_ident(column_name), ', ' ORDER BY ordinal_position)
+  INTO col_list
+  FROM information_schema.columns
+  WHERE table_schema = 'public'
+    AND table_name = 'pharmacies'
+    AND column_name NOT IN ('mot_de_passe', 'piece_url', 'ifu', 'numero_ordre');
 
-GRANT SELECT ON public.view_pharmacies_garde TO anon, authenticated;
+  IF col_list IS NOT NULL AND col_list <> '' THEN
+    EXECUTE 'DROP VIEW IF EXISTS public.view_pharmacies_garde';
+    EXECUTE 'CREATE VIEW public.view_pharmacies_garde AS SELECT ' || col_list || ' FROM public.pharmacies WHERE is_active = true';
+    EXECUTE 'GRANT SELECT ON public.view_pharmacies_garde TO anon, authenticated';
+  END IF;
+END $$;
