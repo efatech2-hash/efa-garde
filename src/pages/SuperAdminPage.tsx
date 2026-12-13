@@ -56,7 +56,6 @@ import {
 } from '../lib/adminAuth';
 import { Logo } from '../components/Logo';
 import { ActivateSubscriptionModal } from '../components/ActivateSubscriptionModal';
-import { RegisterPharmacyModal } from '../components/RegisterPharmacyModal';
 import {
   ShieldCheck,
   Search,
@@ -193,9 +192,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const [pubSaving, setPubSaving] = useState(false);
   const [pubFormError, setPubFormError] = useState<string | null>(null);
   const [confirmDeletePubId, setConfirmDeletePubId] = useState<string | null>(null);
-
-  // Création directe nouvelle pharmacie (Modal complet partagé, INSERT unique UUID, statut AFFICHAGE_SIMPLE)
-  const [isAddPharmaModalOpen, setIsAddPharmaModalOpen] = useState(false);
 
   const refreshSignalements = async () => {
     try {
@@ -615,6 +611,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       setPharmacies(loadPharmacies());
       await refreshPending();
       showToast(`🎉 Pharmacie validée avec succès ! Elle est désormais visible sur l'application.`);
+    } else {
+      showToast(`⚠️ Erreur lors de la validation dans Supabase. Vérifiez les logs console.`);
     }
   };
 
@@ -1512,14 +1510,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
               </span>
             </h2>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setIsAddPharmaModalOpen(true)}
-                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black transition-colors cursor-pointer flex items-center gap-1.5 shadow-sm"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Ajouter une pharmacie</span>
-              </button>
               <button
                 onClick={() => {
                   fetchPharmacies().then(() => setPharmacies(loadPharmacies())).catch(() => {});
@@ -2719,20 +2709,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           </div>
         </div>
       )}
-
-      {/* MODAL AJOUT NOUVELLE PHARMACIE = MÊME MODAL COMPLET QUE 25.000 F */}
-      <RegisterPharmacyModal
-        isOpen={isAddPharmaModalOpen}
-        onClose={() => setIsAddPharmaModalOpen(false)}
-        mode="super_admin"
-        onSuccess={async (created) => {
-          await fetchPharmacies().catch((err) => console.error('SUPABASE ERROR', err));
-          setPharmacies(loadPharmacies());
-          showToast(
-            `✅ Pharmacie "${created.nom}" ajoutée en AFFICHAGE SIMPLE (badge gris, ID : ${created.id.slice(0, 8)}...)`
-          );
-        }}
-      />
 
       {/* MODAL LISTE DES CLIENTS INSCRITS (LECTURE LIVE SUPABASE public.clients) */}
       {isClientsModalOpen && (

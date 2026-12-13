@@ -29,21 +29,19 @@ export const PaiementInscriptionPage: React.FC<PaiementInscriptionPageProps> = (
 
   const [isSendingWhatsApp, setIsSendingWhatsApp] = useState(false);
   const [hasSentRequest, setHasSentRequest] = useState(false);
+  const [lastWhatsappUrl, setLastWhatsappUrl] = useState<string | null>(null);
   const [isVerifyingCode, setIsVerifyingCode] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const rawWhatsapp = (
-    import.meta.env.VITE_WHATSAPP_NUMBER ||
-    '22896100972'
-  ).replace(/[^0-9]/g, '');
+  const officialWhatsapp = '22896100972';
 
   const cleanNom = nomPharmacie.trim();
   const cleanPhone = phoneNumber.replace(/\s+/g, '');
 
   // 1. Clic "Payer 25.000F via WhatsApp"
-  // - Ouvre WhatsApp
-  // - Crée automatiquement une demande dans Super Admin > Nouvel Abonnement
+  // - Ouvre directement WhatsApp (+228 96 10 09 72) de façon synchrone
+  // - Enregistre la demande de paiement 25.000 F dans Super Admin > Nouveaux Abonnements
   const handleOpenWhatsAppAndCreateDemand = async () => {
     setErrorMessage(null);
 
@@ -56,28 +54,28 @@ export const PaiementInscriptionPage: React.FC<PaiementInscriptionPageProps> = (
       return;
     }
 
+    const msg = `Bonjour, je veux enregistrer ma pharmacie sur EFA GARDE, j'ai vu payer 25.000 F\nPharmacie : ${cleanNom}\nTéléphone : ${cleanPhone}${email.trim() ? `\nEmail : ${email.trim()}` : ''}`;
+    const whatsappUrl = `https://wa.me/${officialWhatsapp}?text=${encodeURIComponent(msg)}`;
+    setLastWhatsappUrl(whatsappUrl);
+
+    // Ouverture synchrone AVANT tout await pour éviter le blocage par les navigateurs / mobiles
+    const openedWin = window.open(whatsappUrl, '_blank', 'noopener,noreferrer');
+    if (!openedWin) {
+      window.location.href = whatsappUrl;
+    }
+
     setIsSendingWhatsApp(true);
 
     try {
-      // 1. Crée la demande d'abonnement / enregistrement dans Supabase
       await createSubscriptionPaymentRequest({
         nom_pharmacie: cleanNom,
         telephone: cleanPhone,
         email: email.trim() || undefined,
         montant: 25000,
       });
-
       setHasSentRequest(true);
-
-      // 2. Ouvre le lien WhatsApp officiel
-      const msg = `Bonjour EFA TECH, je souhaite payer les 25.000 FCFA pour enregistrer ma pharmacie "${cleanNom}". Tel: ${cleanPhone}${email.trim() ? ' - Email: ' + email.trim() : ''}`;
-      const url = `https://wa.me/${rawWhatsapp}?text=${encodeURIComponent(msg)}`;
-      window.open(url, '_blank');
     } catch (err) {
       console.warn('Erreur création demande abonnement:', err);
-      // Ouvre tout de même WhatsApp pour ne pas bloquer le pharmacien
-      const msg = `Bonjour EFA TECH, je souhaite payer les 25.000 FCFA pour enregistrer ma pharmacie "${cleanNom}". Tel: ${cleanPhone}`;
-      window.open(`https://wa.me/${rawWhatsapp}?text=${encodeURIComponent(msg)}`, '_blank');
       setHasSentRequest(true);
     } finally {
       setIsSendingWhatsApp(false);
@@ -279,7 +277,7 @@ export const PaiementInscriptionPage: React.FC<PaiementInscriptionPageProps> = (
             </div>
 
             {hasSentRequest && (
-              <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs space-y-1">
+              <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs space-y-2">
                 <div className="font-bold flex items-center gap-1.5">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400" />
                   <span>Demande enregistrée avec succès !</span>
@@ -287,6 +285,17 @@ export const PaiementInscriptionPage: React.FC<PaiementInscriptionPageProps> = (
                 <p className="text-[11px] text-slate-300">
                   Après confirmation de votre paiement, l'équipe EFA GARDE vous transmettra votre code à 4 chiffres sur WhatsApp. Saisissez-le ci-dessous.
                 </p>
+                {lastWhatsappUrl && (
+                  <a
+                    href={lastWhatsappUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#25D366] hover:underline"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>Rouvrir WhatsApp (+228 96 10 09 72) →</span>
+                  </a>
+                )}
               </div>
             )}
 

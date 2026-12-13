@@ -38,12 +38,10 @@ export const PharmacienRegisterPage: React.FC<PharmacienRegisterPageProps> = ({
     numeroOrdre?: string;
   } | null>(null);
 
-  const rawWhatsapp = (
-    import.meta.env.VITE_WHATSAPP_NUMBER || '22896100972'
-  ).replace(/[^0-9]/g, '');
+  const rawWhatsapp = '22896100972';
 
   const whatsappUrl = `https://wa.me/${rawWhatsapp}?text=${encodeURIComponent(
-    `Bonjour EFA TECH, je souhaite payer les 25.000F pour enregistrer ma pharmacie.`
+    `Bonjour, je veux enregistrer ma pharmacie sur EFA GARDE, j'ai vu payer 25.000 F`
   )}`;
 
   useEffect(() => {

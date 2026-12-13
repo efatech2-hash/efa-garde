@@ -112,7 +112,7 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
         return;
       }
 
-      if (matchedPharma.is_active === false) {
+      if (matchedPharma.is_active === false || matchedPharma.is_pending === true) {
         setErrorMsg(
           "Cette pharmacie est en attente de validation ou désactivée."
         );

@@ -549,7 +549,8 @@ function normalizeSubscriptionStatus(raw: unknown): SubscriptionStatus {
 
 function normalizePharmacyRow(p: any): Pharmacie {
   const isGarde = Boolean(p.is_garde ?? p.is_online);
-  const isActive = p.is_active !== false;
+  const isPending = Boolean(p.is_pending);
+  const isActive = !isPending && p.is_active !== false;
   const phone = String(p.phone || p.tel || '');
   const lat = parseCoord(p.lat ?? p.latitude, 6.1319);
   const lng = parseCoord(p.lng ?? p.longitude, 1.2228);
@@ -571,7 +572,7 @@ function normalizePharmacyRow(p: any): Pharmacie {
     is_online: isGarde,
     is_verified: Boolean(p.is_verified),
     is_active: isActive,
-    is_pending: isActive ? false : Boolean(p.is_pending),
+    is_pending: isPending,
   };
 }
 
@@ -713,7 +714,12 @@ function applyAbonnementsToPharmacies(
 
 export function loadPharmacies(): Pharmacie[] {
   return sortPharmaciesPriority(
-    memoryPharmacies.filter((p) => !isDemoPharmacy(p))
+    memoryPharmacies.filter(
+      (p) =>
+        !isDemoPharmacy(p) &&
+        !p.is_pending &&
+        !(p.is_active === false && p.is_verified === false)
+    )
   );
 }
 
@@ -816,7 +822,12 @@ export async function fetchPharmacies(): Promise<Pharmacie[]> {
       if (!error && data && Array.isArray(data)) {
         const clean = data
           .map(normalizePharmacyRow)
-          .filter((p) => !isDemoPharmacy(p));
+          .filter(
+            (p) =>
+              !isDemoPharmacy(p) &&
+              !p.is_pending &&
+              !(p.is_active === false && p.is_verified === false)
+          );
         const withPlanning = applyGardePlanningToPharmacies(clean, planning);
         const enriched = applyAbonnementsToPharmacies(
           withPlanning,
@@ -914,7 +925,7 @@ export async function fetchApprovedPharmacies(): Promise<Pharmacie[]> {
 
         const clean = data
           .map(normalizePharmacyRow)
-          .filter((p) => !isDemoPharmacy(p) && p.is_active !== false);
+          .filter((p) => !isDemoPharmacy(p) && !p.is_pending && p.is_active !== false);
         const withPlanning = applyGardePlanningToPharmacies(clean, planning);
         const enriched = applyAbonnementsToPharmacies(
           withPlanning,
@@ -922,8 +933,13 @@ export async function fetchApprovedPharmacies(): Promise<Pharmacie[]> {
         );
         const sorted = sortPharmaciesPriority(enriched);
 
-        // Préserve les inactives déjà en mémoire pour l'admin
-        const inactiveOrOther = memoryPharmacies.filter((p) => p.is_active === false);
+        // Préserve les inactives déjà en mémoire pour l'admin (hors pending)
+        const inactiveOrOther = memoryPharmacies.filter(
+          (p) =>
+            p.is_active === false &&
+            !p.is_pending &&
+            p.is_verified !== false
+        );
         memoryPharmacies = sortPharmaciesPriority([...sorted, ...inactiveOrOther]);
         notifyChange();
         return sorted;
@@ -938,6 +954,7 @@ export async function fetchApprovedPharmacies(): Promise<Pharmacie[]> {
 export function loadApprovedPharmacies(): Pharmacie[] {
   return memoryPharmacies.filter((p) => {
     if (isDemoPharmacy(p)) return false;
+    if (p.is_pending) return false;
     if (p.is_active === false) return false;
     return true;
   });
@@ -963,32 +980,84 @@ export async function fetchPendingPharmacies(): Promise<PharmaciePending[]> {
   try {
     const client = getSupabaseClient();
     if (client) {
-      const { data, error } = await client
+      let pharmaPendingRows: any[] = [];
+
+      // 1. Source principale : public.pharmacies WHERE is_pending = true (ou is_active = false AND is_verified = false)
+      const primaryRes = await client
+        .from('pharmacies')
+        .select('*')
+        .or('is_pending.eq.true,and(is_active.eq.false,is_verified.eq.false)')
+        .order('created_at', { ascending: false });
+
+      if (!primaryRes.error && Array.isArray(primaryRes.data)) {
+        pharmaPendingRows = primaryRes.data;
+      } else {
+        if (primaryRes.error) {
+          console.warn(
+            '[EFA GARDE] fetchPendingPharmacies (pharmacies primary):',
+            primaryRes.error.message
+          );
+        }
+        const fallbackRes = await client
+          .from('pharmacies')
+          .select('*')
+          .eq('is_active', false)
+          .eq('is_verified', false)
+          .order('created_at', { ascending: false });
+        if (!fallbackRes.error && Array.isArray(fallbackRes.data)) {
+          pharmaPendingRows = fallbackRes.data;
+        }
+      }
+
+      // 2. Source secondaire (compatibilité historique) : public.pharmacies_pending WHERE status = 'pending'
+      let legacyPendingRows: any[] = [];
+      const legacyRes = await client
         .from('pharmacies_pending')
         .select('*')
         .eq('status', 'pending')
         .order('created_at', { ascending: false });
-
-      if (!error && data && Array.isArray(data)) {
-        const list: PharmaciePending[] = data.map((p: any) => ({
-          id: p.id,
-          nom: p.nom,
-          quartier: p.quartier || 'Lomé',
-          adresse: p.adresse || '',
-          phone: p.phone || p.tel || '',
-          titulaire: p.titulaire || 'Titulaire Officine',
-          numero_ordre: p.numero_ordre,
-          piece_url: p.piece_url,
-          photo_url: p.photo_url,
-          email_pro: p.email_pro,
-          lat: p.lat || 6.1319,
-          lng: p.lng || 1.2228,
-          status: 'pending',
-          created_at: p.created_at || new Date().toISOString(),
-        }));
-        memoryPendingPharmacies = list;
-        return list;
+      if (!legacyRes.error && Array.isArray(legacyRes.data)) {
+        legacyPendingRows = legacyRes.data;
       }
+
+      const byId = new Map<string, PharmaciePending>();
+      const mapRow = (p: any): PharmaciePending => ({
+        id: String(p.id),
+        nom: p.nom || 'Pharmacie',
+        quartier: p.quartier || 'Lomé',
+        adresse: p.adresse || '',
+        phone: String(p.phone || p.tel || ''),
+        titulaire: p.titulaire || 'Titulaire Officine',
+        ifu: p.ifu || undefined,
+        numero_ordre: p.numero_ordre || undefined,
+        horaires: p.horaires || undefined,
+        is_garde: Boolean(p.is_garde ?? p.is_online),
+        piece_url: p.piece_url || undefined,
+        photo_url: p.photo_url || undefined,
+        email_pro: p.email_pro || undefined,
+        lat: parseCoord(p.lat ?? p.latitude, 6.1319),
+        lng: parseCoord(p.lng ?? p.longitude, 1.2228),
+        status: 'pending',
+        created_at: p.created_at || new Date().toISOString(),
+      });
+
+      for (const row of pharmaPendingRows) {
+        if (row?.id && !isDemoPharmacy(row)) {
+          byId.set(String(row.id), mapRow(row));
+        }
+      }
+      for (const row of legacyPendingRows) {
+        if (row?.id && !byId.has(String(row.id))) {
+          byId.set(String(row.id), mapRow(row));
+        }
+      }
+
+      const list = Array.from(byId.values()).sort(
+        (a, b) =>
+          new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      );
+      memoryPendingPharmacies = list;
+      return list;
     }
   } catch (err) {
     console.warn('[EFA GARDE] fetchPendingPharmacies fallback:', err);
@@ -997,105 +1066,242 @@ export async function fetchPendingPharmacies(): Promise<PharmaciePending[]> {
 }
 
 /**
- * FORMULAIRE PHARMACIE :
- * INSERT INTO public.pharmacies_pending (id uuid, status='pending') sans doublon dans pharmacies.
- * Le transfert vers public.pharmacies se fait automatiquement lors de la validation Super Admin.
+ * FORMULAIRE PHARMACIE (ÉTAPE 5) :
+ * INSERT réel dans `public.pharmacies` avec :
+ * - is_pending = true
+ * - subscription_status = 'AFFICHAGE_SIMPLE'
+ * - is_active = false
+ * - is_verified = false
+ * Apparaît immédiatement dans Super Admin > Souscriptions / Pharmacies en attente.
  */
 export async function addPendingPharmacy(
   entry: Omit<PharmaciePending, 'id' | 'status' | 'created_at'>
 ): Promise<PharmaciePending> {
   const id = generateUuid();
   const now = new Date().toISOString();
+  const cleanPhone = String(entry.phone || '').trim();
+  const cleanEmail = entry.email_pro?.trim().toLowerCase() || undefined;
   const hashedPassword = entry.mot_de_passe?.trim()
     ? await hashPasswordClient(entry.mot_de_passe.trim())
     : null;
+  const gardeFlag = Boolean(entry.is_garde);
+  const safeLat = Number.isFinite(entry.lat) ? Number(entry.lat) : 6.1319;
+  const safeLng = Number.isFinite(entry.lng) ? Number(entry.lng) : 1.2228;
 
   const { mot_de_passe: _omitPass, ...safeEntry } = entry;
   const newPending: PharmaciePending = {
     ...safeEntry,
     id,
+    phone: cleanPhone,
+    quartier: entry.quartier || 'Lomé',
+    adresse: entry.adresse || '',
+    titulaire: entry.titulaire || 'Pharmacien Titulaire',
+    email_pro: cleanEmail,
+    lat: safeLat,
+    lng: safeLng,
     status: 'pending',
     created_at: now,
   };
 
-  memoryPendingPharmacies.unshift(newPending);
+  const DB_UNREACHABLE_MSG =
+    'Impossible de joindre la base de données, vérifie ta connexion ou les variables Vercel';
 
-  try {
-    const client = getSupabaseClient();
-    if (client) {
-      // 1. INSERT dans public.pharmacies_pending (id UUID, status='pending')
-      const { error: pendingErr } = await client
-        .from('pharmacies_pending')
-        .insert([
-          {
-            id,
-            nom: entry.nom,
-            quartier: entry.quartier || 'Lomé',
-            adresse: entry.adresse || '',
-            phone: entry.phone,
-            titulaire: entry.titulaire || 'Titulaire Officine',
-            numero_ordre: entry.numero_ordre || 'EN-ATTENTE',
-            piece_url: entry.piece_url || null,
-            photo_url: entry.photo_url || null,
-            email_pro: entry.email_pro || null,
-            mot_de_passe: hashedPassword,
-            lat: entry.lat || 6.1319,
-            lng: entry.lng || 1.2228,
-            status: 'pending',
-            created_at: now,
-            submitted_at: now,
-          },
-        ]);
-      if (pendingErr) {
-        console.warn(
-          '[EFA GARDE] INSERT pharmacies_pending:',
-          pendingErr.message
+  const client = getSupabaseClient();
+  if (!client) {
+    const configErr = new Error(DB_UNREACHABLE_MSG);
+    console.error('SUPABASE ERROR', configErr);
+    throw configErr;
+  }
+
+  const pharmacyPayload: Record<string, any> = {
+    id,
+    nom: entry.nom.trim(),
+    phone: cleanPhone,
+    tel: cleanPhone,
+    quartier: (entry.quartier || 'Lomé').trim(),
+    adresse: (entry.adresse || '').trim(),
+    horaires: (entry.horaires || '24h/24').trim(),
+    titulaire: (entry.titulaire || 'Pharmacien Titulaire').trim(),
+    ifu: entry.ifu?.trim() || null,
+    numero_ordre: entry.numero_ordre?.trim().toUpperCase() || null,
+    email_pro: cleanEmail || null,
+    mot_de_passe: hashedPassword,
+    piece_url: entry.piece_url || null,
+    photo_url: entry.photo_url || null,
+    lat: safeLat,
+    lng: safeLng,
+    plan: 'register',
+    prix: 25000,
+    subscription_status: 'AFFICHAGE_SIMPLE',
+    is_registered: true,
+    is_pending: true,
+    is_active: false,
+    is_verified: false,
+    is_garde: gardeFlag,
+    is_online: gardeFlag,
+    created_at: now,
+    updated_at: now,
+  };
+
+  const PROTECTED_COLS = new Set([
+    'id',
+    'nom',
+    'is_active',
+    'is_verified',
+    'email_pro',
+    'mot_de_passe',
+  ]);
+  let attemptPayload: Record<string, any> = { ...pharmacyPayload };
+  let insertErr: any = null;
+
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const res = await client
+      .from('pharmacies')
+      .insert([attemptPayload])
+      .select('id')
+      .maybeSingle();
+
+    if (!res.error) {
+      insertErr = null;
+      break;
+    }
+
+    insertErr = res.error;
+    console.error('SUPABASE ERROR', res.error);
+
+    if (isNetworkFetchError(res.error)) {
+      throw new Error(DB_UNREACHABLE_MSG);
+    }
+
+    const msg = String(res.error.message || '');
+    const colMatch =
+      msg.match(/Could not find the '([^']+)' column/i) ||
+      msg.match(/column "([^"]+)" of relation/i);
+
+    if (colMatch?.[1]) {
+      const missingCol = colMatch[1];
+      const requiresAuthCol =
+        (missingCol === 'email_pro' && Boolean(cleanEmail)) ||
+        (missingCol === 'mot_de_passe' && Boolean(hashedPassword));
+
+      if (
+        requiresAuthCol ||
+        (PROTECTED_COLS.has(missingCol) &&
+          missingCol !== 'email_pro' &&
+          missingCol !== 'mot_de_passe')
+      ) {
+        throw new Error(
+          `Colonne "${missingCol}" absente dans public.pharmacies (${msg}). Exécutez la migration SQL 20261213_pharmacies_complete_columns.sql.`
         );
       }
 
-      // 2. INSERT dans public.pre_inscriptions
-      const { error: preErr } = await client.from('pre_inscriptions').insert([
-        {
-          id: generateUuid(),
-          nom_pharmacie: entry.nom,
-          telephone: entry.phone,
-          email: entry.email_pro || null,
-          quartier: entry.quartier || 'Lomé',
-          adresse: entry.adresse || '',
-          titulaire: entry.titulaire || 'Titulaire Officine',
-          numero_ordre: entry.numero_ordre || null,
-          montant: 25000,
-          statut: 'formulaire_soumis',
-          created_at: now,
-          updated_at: now,
-        },
-      ]);
-      if (preErr) {
-        console.warn('[EFA GARDE] INSERT pre_inscriptions:', preErr.message);
+      if (Object.prototype.hasOwnProperty.call(attemptPayload, missingCol)) {
+        delete attemptPayload[missingCol];
+        continue;
       }
-
-      // 3. INSERT dans public.utilisateurs & public.users
-      await registerUserInDB({
-        email: entry.email_pro || null,
-        nom: entry.titulaire || entry.nom,
-        role: 'pharma',
-        telephone: entry.phone,
-        pharmacie_id: id,
-      });
     }
-  } catch (err) {
-    console.warn('[EFA GARDE] addPendingPharmacy Supabase warning:', err);
+
+    const notNullMatch = msg.match(/null value in column "([^"]+)"/i);
+    if (notNullMatch?.[1]) {
+      const nnCol = notNullMatch[1];
+      if (nnCol === 'tel' || nnCol === 'phone') {
+        attemptPayload[nnCol] = cleanPhone;
+        continue;
+      }
+      if (nnCol === 'adresse' || nnCol === 'quartier') {
+        attemptPayload[nnCol] =
+          nnCol === 'quartier'
+            ? newPending.quartier || 'Lomé'
+            : newPending.adresse || 'Lomé';
+        continue;
+      }
+      if (nnCol === 'horaires') {
+        attemptPayload[nnCol] = entry.horaires || '24h/24';
+        continue;
+      }
+    }
+
+    break;
   }
 
+  if (insertErr) {
+    if (isNetworkFetchError(insertErr)) {
+      throw new Error(DB_UNREACHABLE_MSG);
+    }
+    throw new Error(
+      insertErr.message ||
+        insertErr.details ||
+        "Impossible d'enregistrer la pharmacie en base de données."
+    );
+  }
+
+  // Synchronisations secondaires non bloquantes (historique / comptes)
+  try {
+    await client.from('pharmacies_pending').insert([
+      {
+        id,
+        nom: entry.nom.trim(),
+        quartier: entry.quartier || 'Lomé',
+        adresse: entry.adresse || '',
+        phone: cleanPhone,
+        titulaire: entry.titulaire || 'Titulaire Officine',
+        numero_ordre: entry.numero_ordre || 'EN-ATTENTE',
+        piece_url: entry.piece_url || null,
+        photo_url: entry.photo_url || null,
+        email_pro: cleanEmail || null,
+        mot_de_passe: hashedPassword,
+        lat: safeLat,
+        lng: safeLng,
+        status: 'pending',
+        created_at: now,
+        submitted_at: now,
+      },
+    ]);
+  } catch {}
+
+  try {
+    await client.from('pre_inscriptions').insert([
+      {
+        id: generateUuid(),
+        nom_pharmacie: entry.nom.trim(),
+        telephone: cleanPhone,
+        email: cleanEmail || null,
+        quartier: entry.quartier || 'Lomé',
+        adresse: entry.adresse || '',
+        titulaire: entry.titulaire || 'Titulaire Officine',
+        numero_ordre: entry.numero_ordre || null,
+        montant: 25000,
+        statut: 'formulaire_soumis',
+        created_at: now,
+        updated_at: now,
+      },
+    ]);
+  } catch {}
+
+  try {
+    await registerUserInDB({
+      email: cleanEmail || null,
+      nom: entry.titulaire || entry.nom,
+      role: 'pharma',
+      telephone: cleanPhone,
+      pharmacie_id: id,
+    });
+  } catch {}
+
+  memoryPendingPharmacies = [
+    newPending,
+    ...memoryPendingPharmacies.filter((p) => p.id !== id),
+  ];
   notifyChange();
   return newPending;
 }
 
 /**
  * VALIDER ET PUBLIER (Super Admin Dashboard) :
- * 1) Crée une nouvelle pharmacie dans public.pharmacies avec son PROPRE UUID (INSERT, sans écraser une autre pharmacie par téléphone).
- *    Nouvelle pharmacie créée par défaut en `subscription_status: 'AFFICHAGE_SIMPLE'`.
- * 2) Marque la ligne pending comme transférée (`status='transferred'`, `reviewed_at=NOW()`).
+ * - Met à jour la ligne existante dans `public.pharmacies` :
+ *   `is_pending = false`, `is_active = true`, `is_verified = true`,
+ *   `subscription_status = 'AFFICHAGE_SIMPLE'` (gris en bas de liste jusqu'à abonnement normal).
+ * - Si la demande venait uniquement de l'ancienne table `pharmacies_pending`, l'insère dans `public.pharmacies`.
  */
 export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
   const now = new Date().toISOString();
@@ -1105,59 +1311,78 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
   try {
     const client = getSupabaseClient();
     if (client) {
+      let existingPharmaRow: any = null;
+      if (isValidUuid(id)) {
+        const { data: byId } = await client
+          .from('pharmacies')
+          .select('*')
+          .eq('id', id)
+          .limit(1)
+          .maybeSingle();
+        if (byId?.id) {
+          existingPharmaRow = byId;
+        }
+      }
+
       const { data: pendingRow } = await client
         .from('pharmacies_pending')
         .select('*')
         .eq('id', id)
         .maybeSingle();
 
-      const source: any = pendingRow || memPending || found;
+      const source: any = existingPharmaRow || pendingRow || memPending || found;
       const rowPhone = String(source?.phone || source?.tel || '').trim();
       const targetUuid = isValidUuid(id) ? id : generateUuid();
 
-      // Uniquement si CE même UUID exact existe déjà dans pharmacies (idempotence d'un double-clic)
-      let existingPharmaId: string | null = null;
-      if (isValidUuid(id)) {
-        const { data: existingById } = await client
-          .from('pharmacies')
-          .select('id, subscription_status')
-          .eq('id', id)
-          .limit(1)
-          .maybeSingle();
-        if (existingById?.id) {
-          existingPharmaId = String(existingById.id);
-        }
-      }
+      const existingSubStatus = normalizeSubscriptionStatus(
+        existingPharmaRow?.subscription_status || found?.subscription_status
+      );
+      const finalSubStatus: SubscriptionStatus =
+        existingSubStatus === 'ACTIVE' ? 'ACTIVE' : 'AFFICHAGE_SIMPLE';
 
-      const updateFields = {
+      const updateFields: Record<string, any> = {
         nom: source?.nom || 'Pharmacie',
         phone: rowPhone,
+        tel: rowPhone,
         adresse: source?.adresse || '',
         quartier: source?.quartier || 'Lomé',
-        lat: source?.lat ?? 6.1319,
-        lng: source?.lng ?? 1.2228,
+        lat: parseCoord(source?.lat ?? source?.latitude, 6.1319),
+        lng: parseCoord(source?.lng ?? source?.longitude, 1.2228),
         email_pro: source?.email_pro || null,
+        is_pending: false,
         is_active: true,
         is_verified: true,
+        is_registered: true,
+        subscription_status: finalSubStatus,
         updated_at: now,
       };
 
-      let finalSubStatus: SubscriptionStatus = 'AFFICHAGE_SIMPLE';
-
-      if (existingPharmaId) {
-        const { error: updateErr } = await client
-          .from('pharmacies')
-          .update(updateFields)
-          .eq('id', existingPharmaId);
-        if (updateErr) {
-          console.warn(
-            '[EFA] approvePharmacySuperAdmin pharmacies update:',
-            updateErr.message
-          );
+      if (existingPharmaRow?.id) {
+        let attemptUpdate: Record<string, any> = { ...updateFields };
+        let updateErr: any = null;
+        for (let attempt = 0; attempt < 10; attempt++) {
+          const res = await client
+            .from('pharmacies')
+            .update(attemptUpdate)
+            .eq('id', existingPharmaRow.id);
+          if (!res.error) {
+            updateErr = null;
+            break;
+          }
+          updateErr = res.error;
+          const colMatch =
+            String(res.error.message || '').match(/Could not find the '([^']+)' column/i) ||
+            String(res.error.message || '').match(/column "([^"]+)" of relation/i);
+          if (colMatch?.[1] && colMatch[1] in attemptUpdate && colMatch[1] !== 'is_active') {
+            delete attemptUpdate[colMatch[1]];
+            continue;
+          }
+          break;
         }
-        finalSubStatus = normalizeSubscriptionStatus(
-          found?.subscription_status || 'AFFICHAGE_SIMPLE'
-        );
+        if (updateErr) {
+          console.error('SUPABASE ERROR', updateErr);
+          return false;
+        }
       } else {
         const hashedPendingPass =
           source?.mot_de_passe && typeof source.mot_de_passe === 'string'
@@ -1165,12 +1390,20 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
               ? source.mot_de_passe
               : await hashPasswordClient(source.mot_de_passe)
             : null;
-        const insertPayload = {
+        const insertPayload: Record<string, any> = {
           id: targetUuid,
           ...updateFields,
           ...(hashedPendingPass ? { mot_de_passe: hashedPendingPass } : {}),
-          is_garde: false,
-          plan: 'free',
+          horaires: source?.horaires || '24h/24',
+          titulaire: source?.titulaire || 'Pharmacien Titulaire',
+          ifu: source?.ifu || null,
+          numero_ordre: source?.numero_ordre || null,
+          piece_url: source?.piece_url || null,
+          photo_url: source?.photo_url || null,
+          is_garde: Boolean(source?.is_garde ?? source?.is_online),
+          is_online: Boolean(source?.is_garde ?? source?.is_online),
+          plan: 'register',
+          prix: 25000,
           subscription_status: 'AFFICHAGE_SIMPLE',
           created_at: source?.created_at || now,
         };
@@ -1185,10 +1418,9 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
           ) {
             await client
               .from('pharmacies')
-              .update(updateFields)
+              .update({ is_pending: false, is_active: true, is_verified: true, subscription_status: 'AFFICHAGE_SIMPLE', updated_at: now })
               .eq('id', targetUuid);
           } else {
-            // Fallback sans colonnes optionnelles
             const minRes = await client.from('pharmacies').insert([
               {
                 id: targetUuid,
@@ -1196,38 +1428,35 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
                 phone: rowPhone,
                 adresse: source?.adresse || '',
                 quartier: source?.quartier || 'Lomé',
-                lat: source?.lat ?? 6.1319,
-                lng: source?.lng ?? 1.2228,
+                lat: parseCoord(source?.lat ?? source?.latitude, 6.1319),
+                lng: parseCoord(source?.lng ?? source?.longitude, 1.2228),
                 is_active: true,
                 is_verified: true,
-                is_garde: false,
+                is_garde: Boolean(source?.is_garde),
                 created_at: source?.created_at || now,
               },
             ]);
             if (minRes.error) {
-              console.warn(
-                '[EFA] approvePharmacySuperAdmin pharmacies insert:',
-                minRes.error.message
-              );
+              console.error('SUPABASE ERROR', minRes.error);
+              return false;
             }
           }
         }
       }
 
-      // Marque la ligne pending comme transférée
-      const { error: pendErr } = await client
-        .from('pharmacies_pending')
-        .update({
-          status: 'transferred',
-          reviewed_at: now,
-        })
-        .eq('id', id);
-      if (pendErr) {
-        console.warn('[EFA] approvePharmacySuperAdmin pending:', pendErr.message);
-      }
+      // Marque aussi l'éventuelle ligne dans pharmacies_pending comme transférée
+      try {
+        await client
+          .from('pharmacies_pending')
+          .update({
+            status: 'transferred',
+            reviewed_at: now,
+          })
+          .eq('id', id);
+      } catch {}
 
       memoryPendingPharmacies = memoryPendingPharmacies.filter((p) => p.id !== id);
-      const finalId = existingPharmaId || targetUuid;
+      const finalId = existingPharmaRow?.id || targetUuid;
       const existingMemIdx = memoryPharmacies.findIndex((p) => p.id === finalId);
       if (existingMemIdx >= 0) {
         memoryPharmacies[existingMemIdx] = {
@@ -1245,19 +1474,21 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
           phone: rowPhone,
           adresse: source.adresse || '',
           quartier: source.quartier || 'Lomé',
-          lat: source.lat ?? 6.1319,
-          lng: source.lng ?? 1.2228,
+          lat: parseCoord(source.lat ?? source.latitude, 6.1319),
+          lng: parseCoord(source.lng ?? source.longitude, 1.2228),
           titulaire: source.titulaire || 'Titulaire Officine',
           numero_ordre: source.numero_ordre,
+          horaires: source.horaires || '24h/24',
           piece_url: source.piece_url,
           photo_url: source.photo_url,
           email_pro: source.email_pro,
-          plan: 'free',
+          plan: source.plan || 'register',
           subscription_status: finalSubStatus,
-          is_online: false,
-          is_garde: false,
+          is_online: Boolean(source.is_garde ?? source.is_online),
+          is_garde: Boolean(source.is_garde ?? source.is_online),
           is_active: true,
           is_verified: true,
+          is_registered: true,
           is_pending: false,
           created_at: source.created_at || now,
           updated_at: now,
@@ -1268,7 +1499,7 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
       return true;
     }
   } catch (err) {
-    console.warn('[EFA] approvePharmacySuperAdmin Supabase warning:', err);
+    console.error('SUPABASE ERROR', err);
   }
 
   memoryPendingPharmacies = memoryPendingPharmacies.filter((p) => p.id !== id);
@@ -1290,13 +1521,14 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
       lng: memPending.lng,
       titulaire: memPending.titulaire,
       numero_ordre: memPending.numero_ordre,
+      horaires: memPending.horaires || '24h/24',
       piece_url: memPending.piece_url,
       photo_url: memPending.photo_url,
       email_pro: memPending.email_pro,
-      plan: 'free',
+      plan: 'register',
       subscription_status: 'AFFICHAGE_SIMPLE',
-      is_online: false,
-      is_garde: false,
+      is_online: Boolean(memPending.is_garde),
+      is_garde: Boolean(memPending.is_garde),
       is_active: true,
       is_verified: true,
       is_pending: false,
@@ -1594,10 +1826,26 @@ export async function setPharmacySubscriptionStatusSuperAdmin(
 export async function rejectPharmacySuperAdmin(id: string): Promise<boolean> {
   const now = new Date().toISOString();
   memoryPendingPharmacies = memoryPendingPharmacies.filter((p) => p.id !== id);
+  memoryPharmacies = memoryPharmacies.filter(
+    (p) => !(p.id === id && (p.is_pending || p.is_active === false))
+  );
 
   try {
     const client = getSupabaseClient();
     if (client) {
+      if (isValidUuid(id)) {
+        const { error: delPharmaErr } = await client
+          .from('pharmacies')
+          .delete()
+          .eq('id', id)
+          .eq('is_active', false);
+        if (delPharmaErr) {
+          console.warn(
+            '[EFA] rejectPharmacySuperAdmin pharmacies:',
+            delPharmaErr.message
+          );
+        }
+      }
       const { error: pendErr } = await client
         .from('pharmacies_pending')
         .update({ status: 'rejected', reviewed_at: now })
@@ -3022,6 +3270,7 @@ export async function validateSubscriptionPaymentAndGenerateCode(
             statut: 'paye_valide',
             plan: effectivePlan,
             montant: effectiveMontant,
+            code_validation: code,
             expire_le: effectiveExpireLe,
           })
           .eq('id', demandeId)
@@ -5861,6 +6110,7 @@ export function initSupabaseRealtime(): void {
         { event: '*', schema: 'public', table: 'pharmacies' },
         () => {
           fetchApprovedPharmacies().catch(() => {});
+          fetchPendingPharmacies().catch(() => {});
           notifyChange();
         }
       )

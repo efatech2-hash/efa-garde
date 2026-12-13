@@ -80,7 +80,10 @@ export interface PharmaciePending {
   adresse: string;
   phone: string;
   titulaire: string;
+  ifu?: string;
   numero_ordre?: string;
+  horaires?: string;
+  is_garde?: boolean;
   piece_url?: string;
   email_pro?: string;
   mot_de_passe?: string;
