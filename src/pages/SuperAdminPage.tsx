@@ -2726,7 +2726,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         onClose={() => setIsAddPharmaModalOpen(false)}
         mode="super_admin"
         onSuccess={async (created) => {
-          await fetchPharmacies();
+          await fetchPharmacies().catch((err) => console.error('SUPABASE ERROR', err));
           setPharmacies(loadPharmacies());
           showToast(
             `✅ Pharmacie "${created.nom}" ajoutée en AFFICHAGE SIMPLE (badge gris, ID : ${created.id.slice(0, 8)}...)`

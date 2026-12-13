@@ -19,6 +19,7 @@ import {
   validatePhone,
   validateEmail,
 } from '../utils/security';
+import { isNetworkFetchError } from '../lib/supabase';
 import {
   X,
   MapPin,
@@ -124,8 +125,10 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
     setErrorMsg(null);
   };
 
+  const MAX_MEDIA_BYTES = 500 * 1024; // Max 500 Ko avant envoi
+
   const compressImageFileIfNeeded = async (file: File): Promise<File> => {
-    if (!file.type.startsWith('image/') || file.size <= 700 * 1024) {
+    if (!file.type.startsWith('image/') || file.size <= MAX_MEDIA_BYTES) {
       return file;
     }
     return new Promise((resolve) => {
@@ -134,39 +137,64 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
       reader.onload = (ev) => {
         img.src = ev.target?.result as string;
       };
-      img.onload = () => {
+      img.onload = async () => {
         const canvas = document.createElement('canvas');
-        const maxSide = 1000;
-        let w = img.width;
-        let h = img.height;
-        if (w > maxSide || h > maxSide) {
-          if (w > h) {
-            h = Math.round((h * maxSide) / w);
-            w = maxSide;
-          } else {
-            w = Math.round((w * maxSide) / h);
-            h = maxSide;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(file);
+          return;
+        }
+
+        const attemptEncode = (
+          maxSide: number,
+          quality: number
+        ): Promise<Blob | null> =>
+          new Promise((resBlob) => {
+            let w = img.width;
+            let h = img.height;
+            if (w > maxSide || h > maxSide) {
+              if (w > h) {
+                h = Math.round((h * maxSide) / w);
+                w = maxSide;
+              } else {
+                w = Math.round((w * maxSide) / h);
+                h = maxSide;
+              }
+            }
+            canvas.width = w;
+            canvas.height = h;
+            ctx.clearRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            canvas.toBlob((blob) => resBlob(blob), 'image/webp', quality);
+          });
+
+        let bestBlob: Blob | null = null;
+        for (const maxSide of [960, 720, 560]) {
+          for (const quality of [0.75, 0.58, 0.42, 0.28]) {
+            const blob = await attemptEncode(maxSide, quality);
+            if (blob) {
+              bestBlob = blob;
+              if (blob.size <= MAX_MEDIA_BYTES) {
+                resolve(
+                  new File([blob], file.name.replace(/\.[^.]+$/, '.webp'), {
+                    type: 'image/webp',
+                  })
+                );
+                return;
+              }
+            }
           }
         }
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        ctx?.drawImage(img, 0, 0, w, h);
-        canvas.toBlob(
-          (blob) => {
-            if (blob) {
-              resolve(
-                new File([blob], file.name.replace(/\.[^.]+$/, '.webp'), {
-                  type: 'image/webp',
-                })
-              );
-            } else {
-              resolve(file);
-            }
-          },
-          'image/webp',
-          0.75
-        );
+
+        if (bestBlob) {
+          resolve(
+            new File([bestBlob], file.name.replace(/\.[^.]+$/, '.webp'), {
+              type: 'image/webp',
+            })
+          );
+        } else {
+          resolve(file);
+        }
       };
       img.onerror = () => resolve(file);
       reader.readAsDataURL(file);
@@ -180,12 +208,20 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
   ) => {
     const file = e.target.files?.[0];
     if (file) {
-      const validation = validateUploadedFile(file, 2 * 1024 * 1024);
+      const validation = validateUploadedFile(file, 5 * 1024 * 1024);
       if (!validation.isValid) {
         setErrorMsg(validation.error || 'Fichier non valide.');
         return;
       }
+      if (!file.type.startsWith('image/') && file.size > MAX_MEDIA_BYTES) {
+        setErrorMsg('Le document joint ne doit pas dépasser 500 Ko.');
+        return;
+      }
       const preparedFile = await compressImageFileIfNeeded(file);
+      if (preparedFile.size > MAX_MEDIA_BYTES) {
+        setErrorMsg('Image trop volumineuse après compression (max 500 Ko).');
+        return;
+      }
       fileSetter(preparedFile);
       const reader = new FileReader();
       reader.onloadend = () => {
@@ -323,15 +359,19 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
     try {
       let resolvedPieceUrl = piecePreview || undefined;
       let resolvedPhotoUrl = devanturePreview || undefined;
-      if (pieceFile && pieceFile.size <= 1024 * 1024) {
+      if (pieceFile && pieceFile.size <= MAX_MEDIA_BYTES) {
         try {
           resolvedPieceUrl = await uploadMediaToSupabase(pieceFile, 'images');
-        } catch {}
+        } catch (uploadErr) {
+          console.error('SUPABASE ERROR', uploadErr);
+        }
       }
-      if (devantureFile && devantureFile.size <= 1024 * 1024) {
+      if (devantureFile && devantureFile.size <= MAX_MEDIA_BYTES) {
         try {
           resolvedPhotoUrl = await uploadMediaToSupabase(devantureFile, 'images');
-        } catch {}
+        } catch (uploadErr) {
+          console.error('SUPABASE ERROR', uploadErr);
+        }
       }
 
       if (isSuperAdminMode) {
@@ -430,12 +470,18 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
       onSuccess(createdPharma);
       onClose();
     } catch (err: any) {
-      console.error('Erreur enregistrement pharmacie:', err);
+      console.error('SUPABASE ERROR', err);
       setIsSubmitting(false);
-      setErrorMsg(
-        err?.message ||
-          "Une erreur s'est produite lors de l'enregistrement de l'officine."
-      );
+      if (isNetworkFetchError(err)) {
+        setErrorMsg(
+          'Impossible de joindre la base de données, vérifie ta connexion ou les variables Vercel'
+        );
+      } else {
+        setErrorMsg(
+          err?.message ||
+            "Une erreur s'est produite lors de l'enregistrement de l'officine."
+        );
+      }
     }
   };
 

@@ -1,18 +1,29 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-function resolveSupabaseConfig(): { url: string; anonKey: string } {
-  let url = (
-    import.meta.env.VITE_SUPABASE_URL ||
-    (typeof process !== 'undefined' && process.env?.VITE_SUPABASE_URL) ||
-    ''
-  ).trim();
+function cleanEnvString(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  return val.trim().replace(/^['"]+|['"]+$/g, '').trim();
+}
 
-  let anonKey = (
+function cleanSupabaseUrl(val: unknown): string {
+  return cleanEnvString(val).replace(/\/+$/, '');
+}
+
+function resolveSupabaseConfig(): { url: string; anonKey: string } {
+  let url = cleanSupabaseUrl(
+    import.meta.env.VITE_SUPABASE_URL ||
+      (typeof process !== 'undefined' && process.env?.VITE_SUPABASE_URL) ||
+      ''
+  );
+
+  let anonKey = cleanEnvString(
     import.meta.env.VITE_SUPABASE_ANON_KEY ||
-    import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-    (typeof process !== 'undefined' && (process.env?.VITE_SUPABASE_ANON_KEY || process.env?.VITE_SUPABASE_PUBLISHABLE_KEY)) ||
-    ''
-  ).trim();
+      import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      (typeof process !== 'undefined' &&
+        (process.env?.VITE_SUPABASE_ANON_KEY ||
+          process.env?.VITE_SUPABASE_PUBLISHABLE_KEY)) ||
+      ''
+  );
 
   // Si pas dans l'environnement, vérifier localStorage (secours)
   if ((!url || !anonKey) && typeof window !== 'undefined') {
@@ -20,9 +31,11 @@ function resolveSupabaseConfig(): { url: string; anonKey: string } {
       const raw = localStorage.getItem('efa_supabase_config_v1');
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed.url && parsed.anonKey) {
-          url = parsed.url.trim();
-          anonKey = parsed.anonKey.trim();
+        const savedUrl = cleanSupabaseUrl(parsed.url);
+        const savedKey = cleanEnvString(parsed.anonKey);
+        if (isValidSupabaseCredentials(savedUrl, savedKey)) {
+          url = savedUrl;
+          anonKey = savedKey;
         }
       }
     } catch {}
@@ -32,8 +45,8 @@ function resolveSupabaseConfig(): { url: string; anonKey: string } {
 }
 
 export function isValidSupabaseCredentials(url?: string | null, key?: string | null): boolean {
-  const cleanUrl = (url || '').trim();
-  const cleanKey = (key || '').trim();
+  const cleanUrl = cleanSupabaseUrl(url);
+  const cleanKey = cleanEnvString(key);
   if (!cleanUrl || !cleanKey) return false;
   if (!/^https?:\/\/.+/i.test(cleanUrl)) return false;
   const lowerUrl = cleanUrl.toLowerCase();
@@ -62,6 +75,7 @@ export function isNetworkFetchError(err: unknown): boolean {
     msg.includes('network request failed') ||
     msg.includes('load failed') ||
     msg.includes('err_network') ||
+    msg.includes('fetch') && msg.includes('typeerror') ||
     msg.includes('abort')
   );
 }
@@ -72,7 +86,7 @@ export const isSupabaseConfigured = isValidSupabaseCredentials(supabaseUrl, supa
 
 if (!isSupabaseConfigured) {
   console.warn(
-    '[EFA GARDE SUPABASE] Variables VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY manquantes dans l\'environnement. Mode autonome hors-ligne actif.'
+    '[EFA GARDE SUPABASE] Variables VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY manquantes ou invalides dans l\'environnement.'
   );
 }
 

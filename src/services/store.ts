@@ -137,28 +137,38 @@ interface SupabaseConfig {
   anonKey: string;
 }
 
-export function getStoredSupabaseConfig(): SupabaseConfig {
-  const envUrl = (
-    import.meta.env.VITE_SUPABASE_URL ||
-    (typeof process !== 'undefined' && process.env?.VITE_SUPABASE_URL) ||
-    ''
-  ).trim();
-  const envKey = (
-    import.meta.env.VITE_SUPABASE_ANON_KEY ||
-    import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-    (typeof process !== 'undefined' &&
-      (process.env?.VITE_SUPABASE_ANON_KEY ||
-        process.env?.VITE_SUPABASE_PUBLISHABLE_KEY)) ||
-    ''
-  ).trim();
+const cleanEnvVal = (v: unknown) =>
+  typeof v === 'string' ? v.trim().replace(/^['"]+|['"]+$/g, '').trim() : '';
 
-  if (envUrl && envKey) {
+export function getStoredSupabaseConfig(): SupabaseConfig {
+  const envUrl = cleanEnvVal(
+    import.meta.env.VITE_SUPABASE_URL ||
+      (typeof process !== 'undefined' && process.env?.VITE_SUPABASE_URL) ||
+      ''
+  ).replace(/\/+$/, '');
+  const envKey = cleanEnvVal(
+    import.meta.env.VITE_SUPABASE_ANON_KEY ||
+      import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      (typeof process !== 'undefined' &&
+        (process.env?.VITE_SUPABASE_ANON_KEY ||
+          process.env?.VITE_SUPABASE_PUBLISHABLE_KEY)) ||
+      ''
+  );
+
+  if (isValidSupabaseCredentials(envUrl, envKey)) {
     return { url: envUrl, anonKey: envKey };
   }
 
   try {
     const raw = localStorage.getItem('efa_supabase_config_v1');
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const savedUrl = cleanEnvVal(parsed.url).replace(/\/+$/, '');
+      const savedKey = cleanEnvVal(parsed.anonKey);
+      if (isValidSupabaseCredentials(savedUrl, savedKey)) {
+        return { url: savedUrl, anonKey: savedKey };
+      }
+    }
   } catch {
     // fallback
   }
@@ -175,19 +185,19 @@ export function saveSupabaseConfig(url: string, anonKey: string) {
 
 let activeSupabaseClient: SupabaseClient | null = null;
 export function getSupabaseClient(): SupabaseClient | null {
-  const envUrl = (
+  const envUrl = cleanEnvVal(
     import.meta.env.VITE_SUPABASE_URL ||
-    (typeof process !== 'undefined' && process.env?.VITE_SUPABASE_URL) ||
-    ''
-  ).trim();
-  const envKey = (
+      (typeof process !== 'undefined' && process.env?.VITE_SUPABASE_URL) ||
+      ''
+  ).replace(/\/+$/, '');
+  const envKey = cleanEnvVal(
     import.meta.env.VITE_SUPABASE_ANON_KEY ||
-    import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-    (typeof process !== 'undefined' &&
-      (process.env?.VITE_SUPABASE_ANON_KEY ||
-        process.env?.VITE_SUPABASE_PUBLISHABLE_KEY)) ||
-    ''
-  ).trim();
+      import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      (typeof process !== 'undefined' &&
+        (process.env?.VITE_SUPABASE_ANON_KEY ||
+          process.env?.VITE_SUPABASE_PUBLISHABLE_KEY)) ||
+      ''
+  );
 
   if (isValidSupabaseCredentials(envUrl, envKey)) {
     return supabase;
@@ -196,7 +206,7 @@ export function getSupabaseClient(): SupabaseClient | null {
   const config = getStoredSupabaseConfig();
   if (isValidSupabaseCredentials(config.url, config.anonKey)) {
     if (!activeSupabaseClient) {
-      activeSupabaseClient = createClient(config.url.trim(), config.anonKey.trim(), {
+      activeSupabaseClient = createClient(config.url, config.anonKey, {
         auth: { persistSession: true, autoRefreshToken: true },
         realtime: { params: { eventsPerSecond: 10 } },
       });
@@ -1385,12 +1395,15 @@ export async function createPharmacySuperAdmin(input: {
     updated_at: now,
   };
 
+  const DB_UNREACHABLE_MSG =
+    'Impossible de joindre la base de données, vérifie ta connexion ou les variables Vercel';
+
   try {
     const sb = getSupabaseClient();
     if (!sb) {
-      throw new Error(
-        "Connexion Supabase indisponible. Impossible d'enregistrer la pharmacie."
-      );
+      const configErr = new Error(DB_UNREACHABLE_MSG);
+      console.error('SUPABASE ERROR', configErr);
+      throw configErr;
     }
 
     const PROTECTED_AUTH_COLS = new Set(['id', 'nom', 'email_pro', 'mot_de_passe']);
@@ -1412,10 +1425,11 @@ export async function createPharmacySuperAdmin(input: {
       }
 
       insertErr = res.error;
-      console.error(
-        `[EFA] Supabase INSERT pharmacies error (attempt ${attempt + 1}):`,
-        res.error
-      );
+      console.error('SUPABASE ERROR', res.error);
+
+      if (isNetworkFetchError(res.error)) {
+        throw new Error(DB_UNREACHABLE_MSG);
+      }
 
       const msg = String(res.error.message || '');
       const colMatch =
@@ -1465,6 +1479,9 @@ export async function createPharmacySuperAdmin(input: {
     }
 
     if (insertErr) {
+      if (isNetworkFetchError(insertErr)) {
+        throw new Error(DB_UNREACHABLE_MSG);
+      }
       throw new Error(
         insertErr.message ||
           insertErr.details ||
@@ -1501,7 +1518,10 @@ export async function createPharmacySuperAdmin(input: {
       });
     }
   } catch (err: any) {
-    console.error('[EFA] createPharmacySuperAdmin error:', err);
+    console.error('SUPABASE ERROR', err);
+    if (isNetworkFetchError(err)) {
+      throw new Error(DB_UNREACHABLE_MSG);
+    }
     throw err;
   }
 
