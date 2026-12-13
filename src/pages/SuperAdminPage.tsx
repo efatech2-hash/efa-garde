@@ -90,7 +90,6 @@ import {
   UserCheck,
   Trash2,
   Send,
-  BarChart3,
   Megaphone,
   Plus,
   Edit3,
@@ -104,13 +103,11 @@ const SUPER_ADMIN_TOKEN_KEY = 'super_admin_token';
 interface SuperAdminPageProps {
   onBackToMap: () => void;
   onNavigateToLogin: () => void;
-  onNavigateToStats?: () => void;
 }
 
 export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   onBackToMap,
   onNavigateToLogin,
-  onNavigateToStats,
 }) => {
   // Authentication State : Gérée de façon 100% autonome via super_admin_token vérifié côté serveur
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
@@ -951,22 +948,6 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                if (onNavigateToStats) {
-                  onNavigateToStats();
-                } else {
-                  window.location.hash = '/statistiques';
-                }
-              }}
-              className="px-3 py-2 rounded-xl bg-[#0A3D8F] hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 shadow-sm"
-              title="Ouvrir les statistiques"
-            >
-              <BarChart3 className="w-4 h-4" />
-              <span className="hidden sm:inline">Statistiques</span>
-            </button>
-
             <button
               type="button"
               onClick={onBackToMap}

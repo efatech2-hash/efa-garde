@@ -7,7 +7,6 @@ import {
   getSupabaseClient,
 } from '../services/store';
 import { setSession } from '../lib/auth';
-import { parseAndValidateAdminJwtStructure } from '../lib/adminAuth';
 import { checkRateLimit, verifyPasswordClient } from '../utils/security';
 import { Logo } from '../components/Logo';
 import { RegisterPharmacyModal } from '../components/RegisterPharmacyModal';
@@ -19,7 +18,6 @@ import {
   ArrowLeft,
   CheckCircle2,
   AlertCircle,
-  ExternalLink,
   Sparkles,
   PlusCircle,
   X,
@@ -44,11 +42,8 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [isCheckEmail, setIsCheckEmail] = useState(false);
   const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-
-  const selectedPharma = pharmacies[0];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,79 +74,53 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
 
       const sb = getSupabaseClient();
 
-      // Si pas d'officine associée en cache, vérifier d'abord s'il s'agit d'un compte Super Admin via l'API serveur
-      if (!matchedPharma) {
-        try {
-          const adminRes = await fetch('/api/admin/login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              email: cleanEmail.toLowerCase(),
-              password: cleanPassword,
-            }),
-          });
-          if (adminRes.ok) {
-            const adminData = await adminRes.json().catch(() => ({}));
-            const adminToken = adminData?.super_admin_token || adminData?.token;
-            if (adminToken && parseAndValidateAdminJwtStructure(adminToken)) {
-              const activeId =
-                localStorage.getItem('efa_active_pharma_id') ||
-                pharmacies[0]?.id ||
-                'pharma-1';
-              const targetPharma =
-                pharmacies.find((p) => p.id === activeId) || pharmacies[0];
-
-              localStorage.setItem('role', 'pharma');
-              localStorage.setItem('efa_garde_role', 'pharma');
-              localStorage.setItem('super_admin_token', adminToken);
-              localStorage.setItem('is_super_admin', 'true');
-              localStorage.setItem('pharma_id', targetPharma?.id || 'pharma-1');
-              localStorage.setItem(
-                'efa_active_pharma_id',
-                targetPharma?.id || 'pharma-1'
-              );
-
-              setSession({
-                role: 'pharma_active',
-                pharmaId: targetPharma?.id || 'pharma-1',
-                pharmacieNom: targetPharma?.nom || 'Pharmacie EFA',
-                email: cleanEmail,
-                createdAt: new Date().toISOString(),
-              });
-
-              setLoading(false);
-              onSuccess(targetPharma?.id || 'pharma-1');
-              return;
-            }
-          }
-        } catch {
-          // Continuer vers l'authentification pharmacien classique
-        }
-      }
-
       if (!sb) {
         setErrorMsg('Connexion Supabase non configurée dans cet environnement.');
         setLoading(false);
         return;
       }
 
-      // Toujours récupérer la ligne officine à jour pour cet email (incluant le hash mot_de_passe côté login uniquement)
+      // Toujours récupérer la ligne officine à jour depuis Supabase pour cet email
+      let dbLookupError = false;
       try {
-        const { data: emailPharma } = await sb
+        const { data: emailPharma, error: emailLookupErr } = await sb
           .from('pharmacies')
           .select('*')
           .ilike('email_pro', cleanEmail)
           .limit(1)
           .maybeSingle();
+        if (emailLookupErr) {
+          dbLookupError = true;
+        }
         if (emailPharma?.id) {
           const { mot_de_passe: rowPass, ...safeEmailPharma } = emailPharma as any;
           storedPasswordHash = typeof rowPass === 'string' ? rowPass : undefined;
           matchedPharma = safeEmailPharma as Pharmacie;
           updatePharmacySuperAdmin(emailPharma.id, safeEmailPharma as Pharmacie);
         }
-      } catch {}
+      } catch {
+        dbLookupError = true;
+      }
 
-      // 1. Tentative de connexion directe avec Supabase Auth
+      if (!matchedPharma) {
+        setErrorMsg(
+          dbLookupError
+            ? 'Impossible de vérifier vos identifiants pour le moment.'
+            : 'Email ou mot de passe incorrect.'
+        );
+        setLoading(false);
+        return;
+      }
+
+      if (matchedPharma.is_active === false) {
+        setErrorMsg(
+          "Cette pharmacie est en attente de validation ou désactivée."
+        );
+        setLoading(false);
+        return;
+      }
+
+      // 1. Vérification directe avec Supabase Auth (si un compte Auth existe pour cette pharmacie)
       const { data: signInData, error: signInError } =
         await sb.auth.signInWithPassword({
           email: cleanEmail,
@@ -161,8 +130,13 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
       if (!signInError && signInData?.session) {
         const metaPharmaId = signInData.user?.user_metadata?.pharmacy_id;
         let assignedPharma =
-          (metaPharmaId ? pharmacies.find((p) => p.id === metaPharmaId) : undefined) ||
-          matchedPharma;
+          matchedPharma.id === metaPharmaId || !metaPharmaId
+            ? matchedPharma
+            : pharmacies.find(
+                (p) =>
+                  p.id === metaPharmaId &&
+                  p.email_pro?.toLowerCase() === cleanEmail.toLowerCase()
+              );
 
         if (!assignedPharma && metaPharmaId) {
           try {
@@ -170,6 +144,7 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
               .from('pharmacies')
               .select('*')
               .eq('id', metaPharmaId)
+              .ilike('email_pro', cleanEmail)
               .maybeSingle();
             if (dbByMeta?.id) {
               const { mot_de_passe: _omit, ...safeMeta } = dbByMeta as any;
@@ -179,15 +154,12 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
           } catch {}
         }
 
-        if (!assignedPharma) {
-          setErrorMsg(
-            "Aucune officine associée à cet email. Veuillez d'abord enregistrer votre pharmacie."
-          );
+        if (!assignedPharma || assignedPharma.is_active === false) {
+          setErrorMsg('Email ou mot de passe incorrect.');
           setLoading(false);
           return;
         }
 
-        // Fetch subscription_end_at & statut depuis DB au login
         try {
           const { data: dbPharma } = await sb
             .from('pharmacies')
@@ -207,6 +179,7 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
         localStorage.setItem('role', 'pharma');
         localStorage.setItem('efa_garde_role', 'pharma');
         localStorage.removeItem('is_super_admin');
+        localStorage.removeItem('super_admin_token');
         localStorage.setItem('pharma_id', assignedPharma.id);
         localStorage.setItem('efa_active_pharma_id', assignedPharma.id);
 
@@ -232,15 +205,7 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
         return;
       }
 
-      if (!matchedPharma) {
-        setErrorMsg(
-          signInError?.message ||
-            "Aucune officine enregistrée avec cet email. Veuillez d'abord enregistrer votre pharmacie."
-        );
-        setLoading(false);
-        return;
-      }
-
+      // 2. Vérification stricte du mot de passe enregistré sur cette pharmacie dans Supabase
       if (storedPasswordHash) {
         const isValidStoredPass = await verifyPasswordClient(
           cleanPassword,
@@ -251,122 +216,33 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
           setLoading(false);
           return;
         }
-        if (
-          matchedPharma.is_active !== false &&
-          matchedPharma.is_verified === true
-        ) {
-          localStorage.setItem('role', 'pharma');
-          localStorage.setItem('efa_garde_role', 'pharma');
-          localStorage.removeItem('is_super_admin');
-          localStorage.removeItem('super_admin_token');
-          localStorage.setItem('pharma_id', matchedPharma.id);
-          localStorage.setItem('efa_active_pharma_id', matchedPharma.id);
 
-          setSession({
-            role: 'pharma_active',
-            pharmaId: matchedPharma.id,
-            pharmacieNom: matchedPharma.nom,
-            email: cleanEmail,
-            createdAt: new Date().toISOString(),
-          });
+        localStorage.setItem('role', 'pharma');
+        localStorage.setItem('efa_garde_role', 'pharma');
+        localStorage.removeItem('is_super_admin');
+        localStorage.removeItem('super_admin_token');
+        localStorage.setItem('pharma_id', matchedPharma.id);
+        localStorage.setItem('efa_active_pharma_id', matchedPharma.id);
 
-          setLoading(false);
-          onSuccess(matchedPharma.id);
-          return;
-        }
-      }
-
-      // 2. Uniquement si l'officine n'a pas encore de mot de passe enregistré, création Supabase Auth
-      const redirectUrl = `${window.location.origin}/pharma/dashboard?first=true`;
-      const { data: signUpData, error: signUpError } =
-        await sb.auth.signUp({
+        setSession({
+          role: 'pharma_active',
+          pharmaId: matchedPharma.id,
+          pharmacieNom: matchedPharma.nom,
           email: cleanEmail,
-          password: cleanPassword,
-          options: {
-            data: {
-              pharmacy_id: matchedPharma.id,
-              pharmacy_name: matchedPharma.nom,
-              role: 'pharma',
-            },
-            emailRedirectTo: redirectUrl,
-          },
+          createdAt: new Date().toISOString(),
         });
 
-      if (signUpError) {
-        setErrorMsg(
-          signInError?.message ||
-            signUpError.message ||
-            "Identifiants incorrects ou mot de passe non reconnu."
-        );
         setLoading(false);
+        onSuccess(matchedPharma.id);
         return;
       }
 
-      localStorage.setItem('pharma_id', matchedPharma.id);
-      localStorage.setItem('efa_active_pharma_id', matchedPharma.id);
-
-      // 3. Enregistrement dans public.utilisateurs & public.users + affichage confirmation
-      void registerUserInDB({
-        auth_user_id: signUpData?.user?.id || null,
-        email: cleanEmail,
-        nom: matchedPharma.titulaire || matchedPharma.nom || cleanEmail,
-        role: 'pharma',
-        telephone: matchedPharma.tel || null,
-        pharmacie_id: matchedPharma.id,
-      });
-
-      setIsCheckEmail(true);
+      setErrorMsg('Email ou mot de passe incorrect.');
       setLoading(false);
     } catch {
       setErrorMsg("Erreur lors de la connexion. Veuillez réessayer.");
       setLoading(false);
     }
-  };
-
-  const handleInstantConfirmDemo = async () => {
-    const matched = loadPharmacies().find(
-      (p) => p.email_pro?.toLowerCase() === email.trim().toLowerCase()
-    );
-    if (!matched) {
-      setErrorMsg("Aucune officine disponible pour cette session.");
-      return;
-    }
-
-    // Fetch subscription_end_at depuis DB au login
-    try {
-      const sb = getSupabaseClient();
-      if (sb) {
-        const { data: dbPharma } = await sb
-          .from('pharmacies')
-          .select('*')
-          .eq('id', matched.id)
-          .maybeSingle();
-
-        if (dbPharma) {
-          const { mot_de_passe: _omit, ...safeDbPharma } = dbPharma as any;
-          updatePharmacySuperAdmin(dbPharma.id, safeDbPharma as Pharmacie);
-        }
-      }
-    } catch (dbErr) {
-      console.warn('DB fetch at login fallback:', dbErr);
-    }
-
-    localStorage.setItem('role', 'pharma');
-    localStorage.setItem('efa_garde_role', 'pharma');
-    localStorage.removeItem('is_super_admin');
-    localStorage.removeItem('super_admin_token');
-    localStorage.setItem('pharma_id', matched.id);
-    localStorage.setItem('efa_active_pharma_id', matched.id);
-
-    setSession({
-      role: 'pharma_active',
-      pharmaId: matched.id,
-      pharmacieNom: matched.nom,
-      email: email.trim(),
-      createdAt: new Date().toISOString(),
-    });
-
-    onSuccess(matched.id);
   };
 
   const handleRegisterSuccess = (_newPharma: Pharmacie) => {
@@ -440,48 +316,8 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
           </p>
         </div>
 
-        {/* Message "Vérifiez votre boîte mail" */}
-        {isCheckEmail ? (
-          <div className="bg-slate-800/80 border border-emerald-500/40 rounded-2xl p-6 text-center space-y-4 animate-in zoom-in-95 duration-200">
-            <div className="w-14 h-14 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto text-2xl shadow-inner">
-              📬
-            </div>
-
-            <div className="space-y-1.5">
-              <h2 className="text-lg font-black text-white">
-                Vérifiez votre boîte mail
-              </h2>
-              <p className="text-xs text-slate-300 leading-relaxed">
-                Un email de confirmation sécurisé a été envoyé à :
-                <br />
-                <span className="font-bold text-emerald-400">{email}</span>
-              </p>
-            </div>
-
-            <div className="p-3 bg-slate-900/70 rounded-xl border border-slate-700/60 text-left text-[11px] text-slate-400 space-y-1">
-              <div className="flex items-center gap-1.5 text-white font-semibold">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                Officine : {selectedPharma?.nom || 'Mon Officine'}
-              </div>
-              <p>
-                Le lien présent dans votre email redirigera automatiquement vers :
-                <br />
-                <code className="text-emerald-300 font-mono text-[10px]">
-                  /pharma/dashboard?first=true
-                </code>
-              </p>
-            </div>
-
-            <button
-              onClick={handleInstantConfirmDemo}
-              className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg shadow-emerald-600/30 transition-all cursor-pointer flex items-center justify-center gap-1.5 active:scale-95"
-            >
-              <span>Accéder directement au Dashboard</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
+        {/* Formulaire de connexion stricte */}
+        <form onSubmit={handleSubmit} className="space-y-4">
             {errorMsg && (
               <div className="p-3 bg-red-950/70 border border-red-500/50 rounded-xl text-red-200 text-xs flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
@@ -553,7 +389,6 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
               )}
             </button>
           </form>
-        )}
 
         {/* 1. BOUTON ENREGISTRER NOUVELLE PHARMACIE (VERT FULL WIDTH) */}
         <div className="pt-4 border-t border-slate-800 space-y-2">

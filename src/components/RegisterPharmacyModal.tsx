@@ -4,6 +4,7 @@ import {
   addPendingPharmacy,
   createPharmacySuperAdmin,
   registerNewPharmacy,
+  uploadMediaToSupabase,
 } from '../services/store';
 import { LOME_CENTER } from '../utils/geo';
 import {
@@ -13,9 +14,10 @@ import {
 } from '../lib/paymentTokens';
 import {
   validateUploadedFile,
-  sanitizeInput,
+  stripHtml,
   validateCoordinates,
   validatePhone,
+  validateEmail,
 } from '../utils/security';
 import {
   X,
@@ -91,6 +93,8 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
 
   const [piecePreview, setPiecePreview] = useState<string | null>(null);
   const [devanturePreview, setDevanturePreview] = useState<string | null>(null);
+  const [pieceFile, setPieceFile] = useState<File | null>(null);
+  const [devantureFile, setDevantureFile] = useState<File | null>(null);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -114,13 +118,65 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
     setLng(userPosition ? userPosition.lng : LOME_CENTER.lng);
     setPiecePreview(null);
     setDevanturePreview(null);
+    setPieceFile(null);
+    setDevantureFile(null);
     setGpsFeedback(null);
     setErrorMsg(null);
   };
 
-  const handleFileUpload = (
+  const compressImageFileIfNeeded = async (file: File): Promise<File> => {
+    if (!file.type.startsWith('image/') || file.size <= 700 * 1024) {
+      return file;
+    }
+    return new Promise((resolve) => {
+      const img = new Image();
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        img.src = ev.target?.result as string;
+      };
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const maxSide = 1000;
+        let w = img.width;
+        let h = img.height;
+        if (w > maxSide || h > maxSide) {
+          if (w > h) {
+            h = Math.round((h * maxSide) / w);
+            w = maxSide;
+          } else {
+            w = Math.round((w * maxSide) / h);
+            h = maxSide;
+          }
+        }
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx?.drawImage(img, 0, 0, w, h);
+        canvas.toBlob(
+          (blob) => {
+            if (blob) {
+              resolve(
+                new File([blob], file.name.replace(/\.[^.]+$/, '.webp'), {
+                  type: 'image/webp',
+                })
+              );
+            } else {
+              resolve(file);
+            }
+          },
+          'image/webp',
+          0.75
+        );
+      };
+      img.onerror = () => resolve(file);
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const handleFileUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
-    setter: (val: string) => void
+    setter: (val: string) => void,
+    fileSetter: (f: File | null) => void
   ) => {
     const file = e.target.files?.[0];
     if (file) {
@@ -129,11 +185,13 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
         setErrorMsg(validation.error || 'Fichier non valide.');
         return;
       }
+      const preparedFile = await compressImageFileIfNeeded(file);
+      fileSetter(preparedFile);
       const reader = new FileReader();
       reader.onloadend = () => {
         setter(reader.result as string);
       };
-      reader.readAsDataURL(file);
+      reader.readAsDataURL(preparedFile);
     }
   };
 
@@ -196,6 +254,27 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
         setErrorMsg('Les mots de passe ne correspondent pas.');
         return;
       }
+    } else if (isSuperAdminMode) {
+      if (emailPro.trim() && !validateEmail(emailPro.trim())) {
+        setErrorMsg("Format d'email professionnel invalide.");
+        return;
+      }
+      if (emailPro.trim() && motDePasse.trim().length < 6) {
+        setErrorMsg(
+          'Veuillez définir un mot de passe (min. 6 caractères) pour ce compte pharmacie.'
+        );
+        return;
+      }
+      if (motDePasse.trim() && !emailPro.trim()) {
+        setErrorMsg(
+          "Veuillez renseigner l'email professionnel associé au mot de passe."
+        );
+        return;
+      }
+      if (motDePasse.trim() && confirmMotDePasse && motDePasse !== confirmMotDePasse) {
+        setErrorMsg('Les mots de passe ne correspondent pas.');
+        return;
+      }
     } else if (motDePasse.trim()) {
       if (motDePasse.trim().length < 6) {
         setErrorMsg('Le mot de passe doit comporter au moins 6 caractères.');
@@ -242,26 +321,39 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
     setIsSubmitting(true);
 
     try {
+      let resolvedPieceUrl = piecePreview || undefined;
+      let resolvedPhotoUrl = devanturePreview || undefined;
+      if (pieceFile && pieceFile.size <= 1024 * 1024) {
+        try {
+          resolvedPieceUrl = await uploadMediaToSupabase(pieceFile, 'images');
+        } catch {}
+      }
+      if (devantureFile && devantureFile.size <= 1024 * 1024) {
+        try {
+          resolvedPhotoUrl = await uploadMediaToSupabase(devantureFile, 'images');
+        } catch {}
+      }
+
       if (isSuperAdminMode) {
         const created = await createPharmacySuperAdmin({
-          nom: sanitizeInput(nom),
-          phone: sanitizeInput(tel),
-          quartier: sanitizeInput(quartier),
-          adresse: sanitizeInput(adresse),
-          horaires: sanitizeInput(horaires) || '24h/24',
+          nom: stripHtml(nom),
+          phone: stripHtml(tel),
+          quartier: stripHtml(quartier),
+          adresse: stripHtml(adresse),
+          horaires: stripHtml(horaires) || '24h/24',
           email_pro: emailPro.trim()
-            ? sanitizeInput(emailPro).toLowerCase()
+            ? stripHtml(emailPro).toLowerCase()
             : undefined,
           mot_de_passe: motDePasse.trim() || undefined,
           titulaire: titulaire.trim()
-            ? sanitizeInput(titulaire)
+            ? stripHtml(titulaire)
             : 'Pharmacien Titulaire',
-          ifu: ifu.trim() ? sanitizeInput(ifu) : undefined,
+          ifu: ifu.trim() ? stripHtml(ifu) : undefined,
           numero_ordre: numeroOrdre.trim()
-            ? sanitizeInput(numeroOrdre).toUpperCase()
+            ? stripHtml(numeroOrdre).toUpperCase()
             : undefined,
-          piece_url: piecePreview || undefined,
-          photo_url: devanturePreview || undefined,
+          piece_url: resolvedPieceUrl,
+          photo_url: resolvedPhotoUrl,
           is_garde: garde,
           lat: numLat,
           lng: numLng,
@@ -275,15 +367,15 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
 
       if (isPending25kMode) {
         const pending = await addPendingPharmacy({
-          nom: sanitizeInput(nom),
-          quartier: sanitizeInput(quartier),
-          adresse: sanitizeInput(adresse),
-          phone: sanitizeInput(tel),
-          titulaire: sanitizeInput(titulaire) || 'Pharmacien Titulaire',
-          numero_ordre: sanitizeInput(numeroOrdre).toUpperCase(),
-          piece_url: piecePreview || undefined,
-          photo_url: devanturePreview || undefined,
-          email_pro: sanitizeInput(emailPro).toLowerCase(),
+          nom: stripHtml(nom),
+          quartier: stripHtml(quartier),
+          adresse: stripHtml(adresse),
+          phone: stripHtml(tel),
+          titulaire: stripHtml(titulaire) || 'Pharmacien Titulaire',
+          numero_ordre: stripHtml(numeroOrdre).toUpperCase(),
+          piece_url: resolvedPieceUrl,
+          photo_url: resolvedPhotoUrl,
+          email_pro: stripHtml(emailPro).toLowerCase(),
           mot_de_passe: motDePasse,
           lat: numLat,
           lng: numLng,
@@ -303,7 +395,7 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
           titulaire: pending.titulaire,
           numero_ordre: pending.numero_ordre,
           email_pro: pending.email_pro,
-          horaires: sanitizeInput(horaires) || '24h/24',
+          horaires: stripHtml(horaires) || '24h/24',
           plan: 'register',
           subscription_status: 'AFFICHAGE_SIMPLE',
           is_registered: true,
@@ -322,15 +414,15 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
       }
 
       const createdPharma = await registerNewPharmacy({
-        nom: sanitizeInput(nom),
-        adresse: sanitizeInput(adresse),
+        nom: stripHtml(nom),
+        adresse: stripHtml(adresse),
         lat: numLat,
         lng: numLng,
-        tel: sanitizeInput(tel),
+        tel: stripHtml(tel),
         is_online: garde,
-        horaires: sanitizeInput(horaires) || '24h/24',
-        quartier: sanitizeInput(quartier) || 'Lomé',
-        titulaire: sanitizeInput(titulaire) || 'Pharmacien Titulaire',
+        horaires: stripHtml(horaires) || '24h/24',
+        quartier: stripHtml(quartier) || 'Lomé',
+        titulaire: stripHtml(titulaire) || 'Pharmacien Titulaire',
       });
 
       resetForm();
@@ -754,7 +846,7 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
               <input
                 type="file"
                 accept="image/*,.pdf"
-                onChange={(e) => handleFileUpload(e, setPiecePreview)}
+                onChange={(e) => handleFileUpload(e, setPiecePreview, setPieceFile)}
                 className="hidden"
               />
             </label>
@@ -772,7 +864,7 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
               <input
                 type="file"
                 accept="image/*"
-                onChange={(e) => handleFileUpload(e, setDevanturePreview)}
+                onChange={(e) => handleFileUpload(e, setDevanturePreview, setDevantureFile)}
                 className="hidden"
               />
             </label>

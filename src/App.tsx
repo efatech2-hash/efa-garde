@@ -304,10 +304,10 @@ export default function App() {
 
     if (isPharmaRestrictedRoute && !isPharmaUser) {
       navigateTo('/pharma/login');
-    } else if (isStatsRoute && (isClientUser || (!isPharmaUser && !isSuperAdminUser))) {
+    } else if (isStatsRoute && (isClientUser || !isPharmaUser)) {
       navigateTo(isClientUser ? '/client' : '/pharma/login');
     }
-  }, [currentPath, isClientUser, isPharmaUser, isSuperAdminUser]);
+  }, [currentPath, isClientUser, isPharmaUser]);
 
   // SECURITE : /enregistrer-pharmacie bloqué si pas de token paiement 25k valide (redirect /paiement-inscription)
   useEffect(() => {
@@ -368,29 +368,28 @@ export default function App() {
       hash.includes('access_token') || hash.includes('type=signup');
     const path = window.location.pathname || '/';
 
-    // A. Si redirection depuis email avec ?first=true ou access token
-    if (isFirstConfirm || hasAuthToken || path === '/pharma/dashboard') {
-      const targetPharmaId =
-        localStorage.getItem('pharma_id') ||
-        localStorage.getItem('efa_active_pharma_id') ||
-        'pharma-1';
+    // A. Si redirection depuis email avec ?first=true ou access token avec pharma_id existant
+    const existingPharmaId =
+      localStorage.getItem('pharma_id') ||
+      localStorage.getItem('efa_active_pharma_id');
 
+    if ((isFirstConfirm || hasAuthToken) && existingPharmaId) {
       localStorage.setItem('role', 'pharma');
       localStorage.setItem('efa_garde_role', 'pharma');
-      localStorage.setItem('pharma_id', targetPharmaId);
+      localStorage.setItem('pharma_id', existingPharmaId);
 
-      const targetPharma = pharmacies.find((p) => p.id === targetPharmaId);
+      const targetPharma = pharmacies.find((p) => p.id === existingPharmaId);
 
       const newSession = {
         role: 'pharma_active' as const,
-        pharmaId: targetPharmaId,
+        pharmaId: existingPharmaId,
         pharmacieNom: targetPharma?.nom || 'Pharmacie de Garde',
         createdAt: new Date().toISOString(),
       };
 
       setSession(newSession);
       setLocalSession(newSession);
-      setActivePharmaId(targetPharmaId);
+      setActivePharmaId(existingPharmaId);
       setShowWelcomeModal(false);
       navigateTo('/pharma/dashboard');
       return;
@@ -416,9 +415,7 @@ export default function App() {
           navigateTo('/pharma/dashboard');
         }
       } else {
-        if (path === '/' || path === '' || activeRoute === '/') {
-          navigateTo('/pharma/dashboard');
-        }
+        navigateTo('/pharma/login');
       }
     } else {
       // Aucun rôle existant -> Affichage du Welcome Modal uniquement sur la page d'accueil
@@ -690,7 +687,6 @@ export default function App() {
       <SuperAdminPage
         onBackToMap={() => navigateTo('/home')}
         onNavigateToLogin={() => navigateTo('/pharma/login')}
-        onNavigateToStats={() => navigateTo('/statistiques')}
       />
     );
   } else if (currentPath === '/admin' || currentPath === '/admin/pharmacies') {
@@ -707,7 +703,6 @@ export default function App() {
         <SuperAdminPage
           onBackToMap={() => navigateTo('/home')}
           onNavigateToLogin={() => navigateTo('/pharma/login')}
-          onNavigateToStats={() => navigateTo('/statistiques')}
         />
       );
     }
@@ -832,7 +827,7 @@ export default function App() {
     currentPath === '/stats' ||
     currentPath === '/statistiques'
   ) {
-    if (!isClientUser && (isPharmaUser || isSuperAdminUser)) {
+    if (!isClientUser && isPharmaUser) {
       content = (
         <PharmaStatsPage
           pharmacies={pharmacies}

@@ -8,7 +8,6 @@ import {
   PharmacyStatsSummary,
 } from '../services/store';
 import { getSession } from '../lib/auth';
-import { isSuperAdminSessionActive } from '../lib/adminAuth';
 import { PharmaLayout } from '../components/PharmaLayout';
 import { Logo } from '../components/Logo';
 import Chart from 'chart.js/auto';
@@ -36,21 +35,19 @@ export const PharmaStatsPage: React.FC<PharmaStatsPageProps> = ({
   onNavigate,
 }) => {
   const session = getSession();
-  const isSuperAdmin = isSuperAdminSessionActive();
   const targetId =
     session?.pharmaId ||
     activePharmaId ||
     localStorage.getItem('efa_active_pharma_id') ||
-    pharmacies[0]?.id ||
-    'global';
+    localStorage.getItem('pharma_id') ||
+    '';
 
-  const currentPharma =
-    pharmacies.find((p) => p.id === targetId) || pharmacies[0] || null;
+  const currentPharma = targetId
+    ? pharmacies.find((p) => p.id === targetId) || null
+    : null;
 
-  const displayPharmaId = currentPharma?.id || targetId || 'global';
-  const displayPharmaNom =
-    currentPharma?.nom ||
-    (isSuperAdmin ? 'Statistiques Globales EFA Garde' : 'Mon Officine');
+  const displayPharmaId = currentPharma?.id || targetId || '';
+  const displayPharmaNom = currentPharma?.nom || 'Mon Officine';
 
   const [period, setPeriod] = useState<'7d' | '30d'>('7d');
   const [stats, setStats] = useState<PharmacyStatsSummary>(() =>
@@ -178,13 +175,7 @@ export const PharmaStatsPage: React.FC<PharmaStatsPageProps> = ({
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
           <button
             type="button"
-            onClick={() =>
-              onNavigate(
-                isSuperAdmin && !session?.pharmaId
-                  ? '/super/admin'
-                  : '/pharma/dashboard'
-              )
-            }
+            onClick={() => onNavigate('/pharma/dashboard')}
             className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-bold transition-all cursor-pointer border border-slate-700"
           >
             <ArrowLeft className="w-4 h-4" />

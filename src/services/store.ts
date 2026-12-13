@@ -1357,69 +1357,148 @@ export async function createPharmacySuperAdmin(input: {
     updated_at: now,
   };
 
+  const payload: Record<string, any> = {
+    id: newId,
+    nom: newPharma.nom,
+    phone: cleanPhone,
+    tel: cleanPhone,
+    adresse: newPharma.adresse,
+    quartier: newPharma.quartier,
+    horaires: newPharma.horaires,
+    lat: newPharma.lat,
+    lng: newPharma.lng,
+    email_pro: cleanEmail || null,
+    mot_de_passe: hashedPass || null,
+    titulaire: newPharma.titulaire,
+    numero_ordre: newPharma.numero_ordre || null,
+    ifu: input.ifu?.trim() || null,
+    piece_url: newPharma.piece_url || null,
+    photo_url: newPharma.photo_url || null,
+    plan: 'register',
+    subscription_status: 'AFFICHAGE_SIMPLE',
+    is_registered: true,
+    is_active: true,
+    is_verified: true,
+    is_garde: gardeFlag,
+    is_online: gardeFlag,
+    created_at: now,
+    updated_at: now,
+  };
+
   try {
     const sb = getSupabaseClient();
-    if (sb) {
-      const payload: Record<string, any> = {
-        id: newId,
-        nom: newPharma.nom,
-        phone: cleanPhone,
-        adresse: newPharma.adresse,
-        quartier: newPharma.quartier,
-        horaires: newPharma.horaires,
-        lat: newPharma.lat,
-        lng: newPharma.lng,
-        email_pro: cleanEmail || null,
-        mot_de_passe: hashedPass || null,
-        titulaire: newPharma.titulaire,
-        numero_ordre: newPharma.numero_ordre || null,
-        ifu: input.ifu?.trim() || null,
-        piece_url: newPharma.piece_url || null,
-        photo_url: newPharma.photo_url || null,
-        plan: 'register',
-        subscription_status: 'AFFICHAGE_SIMPLE',
-        is_registered: true,
-        is_active: true,
-        is_verified: true,
-        is_garde: gardeFlag,
-        created_at: now,
-        updated_at: now,
-      };
+    if (!sb) {
+      throw new Error(
+        "Connexion Supabase indisponible. Impossible d'enregistrer la pharmacie."
+      );
+    }
 
-      // Retrait progressif d'une colonne absente si schéma Supabase partiel
-      let attemptPayload = { ...payload };
-      let insertErr: any = null;
-      for (let attempt = 0; attempt < 8; attempt++) {
-        const res = await sb.from('pharmacies').insert([attemptPayload]);
-        if (!res.error) {
-          insertErr = null;
-          break;
-        }
-        insertErr = res.error;
-        const msg = String(res.error.message || '');
-        const colMatch =
-          msg.match(/Could not find the '([^']+)' column/i) ||
-          msg.match(/column "([^"]+)" of relation/i);
-        if (colMatch?.[1] && Object.prototype.hasOwnProperty.call(attemptPayload, colMatch[1])) {
-          delete attemptPayload[colMatch[1]];
-          continue;
-        }
+    const PROTECTED_AUTH_COLS = new Set(['id', 'nom', 'email_pro', 'mot_de_passe']);
+    let attemptPayload: Record<string, any> = { ...payload };
+    let insertedRow: any = null;
+    let insertErr: any = null;
+
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const res = await sb
+        .from('pharmacies')
+        .insert([attemptPayload])
+        .select('*')
+        .maybeSingle();
+
+      if (!res.error) {
+        insertedRow = res.data;
+        insertErr = null;
         break;
       }
 
-      if (insertErr) {
-        throw new Error(insertErr.message || 'Erreur lors de la création dans Supabase.');
+      insertErr = res.error;
+      console.error(
+        `[EFA] Supabase INSERT pharmacies error (attempt ${attempt + 1}):`,
+        res.error
+      );
+
+      const msg = String(res.error.message || '');
+      const colMatch =
+        msg.match(/Could not find the '([^']+)' column/i) ||
+        msg.match(/column "([^"]+)" of relation/i);
+
+      if (colMatch?.[1]) {
+        const missingCol = colMatch[1];
+        const requiresAuthCol =
+          (missingCol === 'email_pro' && Boolean(cleanEmail)) ||
+          (missingCol === 'mot_de_passe' && Boolean(hashedPass));
+
+        if (
+          requiresAuthCol ||
+          (PROTECTED_AUTH_COLS.has(missingCol) && (missingCol === 'id' || missingCol === 'nom'))
+        ) {
+          throw new Error(
+            `Colonne "${missingCol}" absente dans public.pharmacies (${msg}). Exécutez la migration SQL 20261213_pharmacies_complete_columns.sql.`
+          );
+        }
+
+        if (Object.prototype.hasOwnProperty.call(attemptPayload, missingCol)) {
+          delete attemptPayload[missingCol];
+          continue;
+        }
       }
 
+      // Gestion NOT NULL éventuelle (code 23502)
+      const notNullMatch = msg.match(/null value in column "([^"]+)"/i);
+      if (notNullMatch?.[1]) {
+        const nnCol = notNullMatch[1];
+        if (nnCol === 'tel' || nnCol === 'phone') {
+          attemptPayload[nnCol] = cleanPhone;
+          continue;
+        }
+        if (nnCol === 'adresse' || nnCol === 'quartier') {
+          attemptPayload[nnCol] = nnCol === 'quartier' ? newPharma.quartier || 'Lomé' : newPharma.adresse || 'Lomé';
+          continue;
+        }
+        if (nnCol === 'horaires') {
+          attemptPayload[nnCol] = newPharma.horaires || '24h/24';
+          continue;
+        }
+      }
+
+      break;
+    }
+
+    if (insertErr) {
+      throw new Error(
+        insertErr.message ||
+          insertErr.details ||
+          'Erreur lors de la création dans Supabase.'
+      );
+    }
+
+    if (insertedRow) {
+      const normalized = normalizePharmacyRow(insertedRow);
+      memoryPharmacies = sortPharmaciesPriority([
+        normalized,
+        ...memoryPharmacies.filter((p) => p.id !== normalized.id),
+      ]);
       if (cleanEmail) {
         await registerUserInDB({
           email: cleanEmail,
           nom: newPharma.titulaire || newPharma.nom,
           role: 'pharma',
           telephone: cleanPhone,
-          pharmacie_id: newId,
+          pharmacie_id: normalized.id,
         });
       }
+      notifyChange();
+      return normalized;
+    }
+
+    if (cleanEmail) {
+      await registerUserInDB({
+        email: cleanEmail,
+        nom: newPharma.titulaire || newPharma.nom,
+        role: 'pharma',
+        telephone: cleanPhone,
+        pharmacie_id: newId,
+      });
     }
   } catch (err: any) {
     console.error('[EFA] createPharmacySuperAdmin error:', err);
