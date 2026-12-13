@@ -1340,6 +1340,10 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
       const finalSubStatus: SubscriptionStatus =
         existingSubStatus === 'ACTIVE' ? 'ACTIVE' : 'AFFICHAGE_SIMPLE';
 
+      const normalizedEmailPro = source?.email_pro
+        ? String(source.email_pro).trim().toLowerCase()
+        : null;
+
       const updateFields: Record<string, any> = {
         nom: source?.nom || 'Pharmacie',
         phone: rowPhone,
@@ -1348,7 +1352,7 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
         quartier: source?.quartier || 'Lomé',
         lat: parseCoord(source?.lat ?? source?.latitude, 6.1319),
         lng: parseCoord(source?.lng ?? source?.longitude, 1.2228),
-        email_pro: source?.email_pro || null,
+        email_pro: normalizedEmailPro,
         is_pending: false,
         is_active: true,
         is_verified: true,
@@ -1358,7 +1362,27 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
       };
 
       if (existingPharmaRow?.id) {
-        let attemptUpdate: Record<string, any> = { ...updateFields };
+        const existingPass =
+          typeof existingPharmaRow.mot_de_passe === 'string' &&
+          existingPharmaRow.mot_de_passe.trim()
+            ? existingPharmaRow.mot_de_passe.trim()
+            : null;
+        const pendingPassRaw =
+          !existingPass &&
+          typeof pendingRow?.mot_de_passe === 'string' &&
+          pendingRow.mot_de_passe.trim()
+            ? pendingRow.mot_de_passe.trim()
+            : null;
+        const recoveredPass = pendingPassRaw
+          ? pendingPassRaw.startsWith('sha256$')
+            ? pendingPassRaw
+            : await hashPasswordClient(pendingPassRaw)
+          : null;
+
+        let attemptUpdate: Record<string, any> = {
+          ...updateFields,
+          ...(recoveredPass ? { mot_de_passe: recoveredPass } : {}),
+        };
         let updateErr: any = null;
         for (let attempt = 0; attempt < 10; attempt++) {
           const res = await client
@@ -1373,7 +1397,13 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
           const colMatch =
             String(res.error.message || '').match(/Could not find the '([^']+)' column/i) ||
             String(res.error.message || '').match(/column "([^"]+)" of relation/i);
-          if (colMatch?.[1] && colMatch[1] in attemptUpdate && colMatch[1] !== 'is_active') {
+          if (
+            colMatch?.[1] &&
+            colMatch[1] in attemptUpdate &&
+            colMatch[1] !== 'is_active' &&
+            colMatch[1] !== 'email_pro' &&
+            colMatch[1] !== 'mot_de_passe'
+          ) {
             delete attemptUpdate[colMatch[1]];
             continue;
           }
@@ -1407,40 +1437,58 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
           subscription_status: 'AFFICHAGE_SIMPLE',
           created_at: source?.created_at || now,
         };
-        let { error: insertErr } = await client
-          .from('pharmacies')
-          .insert([insertPayload]);
 
-        if (insertErr) {
+        const PROTECTED_TRANSFER_COLS = new Set([
+          'id',
+          'nom',
+          'is_active',
+          'email_pro',
+          'mot_de_passe',
+        ]);
+        let attemptInsert: Record<string, any> = { ...insertPayload };
+        let insertErr: any = null;
+        for (let attempt = 0; attempt < 20; attempt++) {
+          const res = await client.from('pharmacies').insert([attemptInsert]);
+          if (!res.error) {
+            insertErr = null;
+            break;
+          }
+          insertErr = res.error;
           if (
             insertErr.code === '23505' ||
             insertErr.message?.toLowerCase().includes('duplicate')
           ) {
             await client
               .from('pharmacies')
-              .update({ is_pending: false, is_active: true, is_verified: true, subscription_status: 'AFFICHAGE_SIMPLE', updated_at: now })
-              .eq('id', targetUuid);
-          } else {
-            const minRes = await client.from('pharmacies').insert([
-              {
-                id: targetUuid,
-                nom: source?.nom || 'Pharmacie',
-                phone: rowPhone,
-                adresse: source?.adresse || '',
-                quartier: source?.quartier || 'Lomé',
-                lat: parseCoord(source?.lat ?? source?.latitude, 6.1319),
-                lng: parseCoord(source?.lng ?? source?.longitude, 1.2228),
+              .update({
+                is_pending: false,
                 is_active: true,
                 is_verified: true,
-                is_garde: Boolean(source?.is_garde),
-                created_at: source?.created_at || now,
-              },
-            ]);
-            if (minRes.error) {
-              console.error('SUPABASE ERROR', minRes.error);
-              return false;
-            }
+                email_pro: normalizedEmailPro,
+                ...(hashedPendingPass ? { mot_de_passe: hashedPendingPass } : {}),
+                subscription_status: 'AFFICHAGE_SIMPLE',
+                updated_at: now,
+              })
+              .eq('id', targetUuid);
+            insertErr = null;
+            break;
           }
+          const colMatch =
+            String(res.error.message || '').match(/Could not find the '([^']+)' column/i) ||
+            String(res.error.message || '').match(/column "([^"]+)" of relation/i);
+          if (
+            colMatch?.[1] &&
+            colMatch[1] in attemptInsert &&
+            !PROTECTED_TRANSFER_COLS.has(colMatch[1])
+          ) {
+            delete attemptInsert[colMatch[1]];
+            continue;
+          }
+          break;
+        }
+        if (insertErr) {
+          console.error('SUPABASE ERROR', insertErr);
+          return false;
         }
       }
 
@@ -1922,6 +1970,19 @@ export function updatePharmacyPlan(
   return memoryPharmacies[idx];
 }
 
+export function syncPharmacyMemory(pharma: Pharmacie): Pharmacie {
+  const { mot_de_passe: _omit, ...safePharma } = pharma as any;
+  const cleanPharma = normalizePharmacyRow(safePharma);
+  const idx = memoryPharmacies.findIndex((p) => p.id === cleanPharma.id);
+  if (idx >= 0) {
+    memoryPharmacies[idx] = { ...memoryPharmacies[idx], ...cleanPharma };
+  } else {
+    memoryPharmacies.unshift(cleanPharma);
+  }
+  notifyChange();
+  return cleanPharma;
+}
+
 export function updatePharmacySuperAdmin(
   pharmacieId: string,
   updates: Partial<Pharmacie>
@@ -2148,7 +2209,7 @@ export async function fetchPharmacyById(id: string): Promise<Pharmacie | null> {
         .single();
       if (!error && data) {
         const normalized = normalizePharmacyRow(data);
-        updatePharmacySuperAdmin(id, normalized);
+        syncPharmacyMemory(normalized);
         return normalized;
       }
     }

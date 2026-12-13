@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Pharmacie } from '../types';
 import {
   loadPharmacies,
-  updatePharmacySuperAdmin,
+  syncPharmacyMemory,
   registerUserInDB,
   getSupabaseClient,
 } from '../services/store';
@@ -45,33 +45,70 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
   const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  const completePharmaLogin = (
+    pharmaRow: any,
+    normalizedEmail: string,
+    authUserId?: string | null
+  ) => {
+    const { mot_de_passe: _omitPass, ...safeRow } = pharmaRow || {};
+    const synced = syncPharmacyMemory(safeRow as Pharmacie);
+
+    localStorage.setItem('role', 'pharma');
+    localStorage.setItem('efa_garde_role', 'pharma');
+    localStorage.removeItem('is_super_admin');
+    localStorage.removeItem('super_admin_token');
+    localStorage.setItem('pharma_id', synced.id);
+    localStorage.setItem('efa_active_pharma_id', synced.id);
+
+    setSession({
+      role: 'pharma_active',
+      pharmaId: synced.id,
+      pharmacieNom: synced.nom,
+      email: normalizedEmail,
+      createdAt: new Date().toISOString(),
+    });
+
+    void registerUserInDB({
+      auth_user_id: authUserId || null,
+      email: normalizedEmail,
+      nom: synced.titulaire || synced.nom || normalizedEmail,
+      role: 'pharma',
+      telephone: synced.tel || synced.phone || null,
+      pharmacie_id: synced.id,
+    });
+
+    setLoading(false);
+    onSuccess(synced.id);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
 
-    const cleanEmail = email.trim();
+    const normalizedEmail = email.trim().toLowerCase();
     const cleanPassword = password.trim();
 
-    if (!cleanEmail || !cleanPassword) {
+    if (!normalizedEmail || !cleanPassword) {
       setErrorMsg('Veuillez renseigner votre email et mot de passe.');
       return;
     }
 
-    const rateCheck = checkRateLimit(`login_${cleanEmail.toLowerCase()}`, 5, 60 * 1000, 5 * 60 * 1000);
+    const rateCheck = checkRateLimit(
+      `login_${normalizedEmail}`,
+      5,
+      60 * 1000,
+      5 * 60 * 1000
+    );
     if (!rateCheck.allowed) {
-      setErrorMsg(`Trop de tentatives. Veuillez patienter ${rateCheck.retryAfterSeconds} secondes.`);
+      setErrorMsg(
+        `Trop de tentatives. Veuillez patienter ${rateCheck.retryAfterSeconds} secondes.`
+      );
       return;
     }
 
     setLoading(true);
 
     try {
-      // Trouver la pharmacie associée à cet email dans la liste (SANS fallback sur pharmacies[0])
-      let matchedPharma = pharmacies.find(
-        (p) => p.email_pro?.toLowerCase() === cleanEmail.toLowerCase()
-      );
-      let storedPasswordHash: string | undefined;
-
       const sb = getSupabaseClient();
 
       if (!sb) {
@@ -80,29 +117,86 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
         return;
       }
 
-      // Toujours récupérer la ligne officine à jour depuis Supabase pour cet email
+      // 1. Recherche stricte dans public.pharmacies par email_pro (normalisé)
       let dbLookupError = false;
+      let matchingRows: any[] = [];
+
       try {
-        const { data: emailPharma, error: emailLookupErr } = await sb
+        const { data: rows, error: lookupErr } = await sb
           .from('pharmacies')
           .select('*')
-          .ilike('email_pro', cleanEmail)
-          .limit(1)
-          .maybeSingle();
-        if (emailLookupErr) {
+          .ilike('email_pro', normalizedEmail)
+          .order('created_at', { ascending: false });
+
+        if (lookupErr) {
           dbLookupError = true;
+          console.error('SUPABASE ERROR', lookupErr);
+        } else if (Array.isArray(rows)) {
+          matchingRows = rows.filter(
+            (r) =>
+              String(r?.email_pro || '')
+                .trim()
+                .toLowerCase() === normalizedEmail
+          );
         }
-        if (emailPharma?.id) {
-          const { mot_de_passe: rowPass, ...safeEmailPharma } = emailPharma as any;
-          storedPasswordHash = typeof rowPass === 'string' ? rowPass : undefined;
-          matchedPharma = safeEmailPharma as Pharmacie;
-          updatePharmacySuperAdmin(emailPharma.id, safeEmailPharma as Pharmacie);
+
+        // Tolérance éventuelle aux espaces blancs enregistrés sur d'anciennes lignes
+        if (matchingRows.length === 0 && !lookupErr) {
+          const { data: looseRows, error: looseErr } = await sb
+            .from('pharmacies')
+            .select('*')
+            .ilike('email_pro', `%${normalizedEmail}%`)
+            .order('created_at', { ascending: false });
+
+          if (!looseErr && Array.isArray(looseRows)) {
+            matchingRows = looseRows.filter(
+              (r) =>
+                String(r?.email_pro || '')
+                  .trim()
+                  .toLowerCase() === normalizedEmail
+            );
+          }
         }
-      } catch {
+      } catch (err) {
         dbLookupError = true;
+        console.error('SUPABASE ERROR', err);
       }
 
-      if (!matchedPharma) {
+      // Si absente de public.pharmacies, vérifier si une demande est en attente dans pharmacies_pending
+      if (matchingRows.length === 0) {
+        try {
+          const { data: pendRows } = await sb
+            .from('pharmacies_pending')
+            .select('id, email_pro, mot_de_passe, status')
+            .ilike('email_pro', normalizedEmail)
+            .eq('status', 'pending')
+            .limit(1);
+
+          const pendMatch = (pendRows || []).find(
+            (r: any) =>
+              String(r?.email_pro || '')
+                .trim()
+                .toLowerCase() === normalizedEmail
+          );
+
+          if (pendMatch) {
+            const pendPass =
+              typeof pendMatch.mot_de_passe === 'string'
+                ? pendMatch.mot_de_passe.trim()
+                : '';
+            const passOk = pendPass
+              ? await verifyPasswordClient(cleanPassword, pendPass)
+              : true;
+            setErrorMsg(
+              passOk
+                ? "Votre pharmacie est en attente de validation par l'administrateur."
+                : 'Email ou mot de passe incorrect.'
+            );
+            setLoading(false);
+            return;
+          }
+        } catch {}
+
         setErrorMsg(
           dbLookupError
             ? 'Impossible de vérifier vos identifiants pour le moment.'
@@ -112,135 +206,104 @@ export const PharmacienLoginPage: React.FC<PharmacienLoginPageProps> = ({
         return;
       }
 
-      if (matchedPharma.is_active === false || matchedPharma.is_pending === true) {
-        setErrorMsg(
-          "Cette pharmacie est en attente de validation ou désactivée."
-        );
-        setLoading(false);
-        return;
-      }
+      // 2. Séparer officines validées / actives vs en attente / désactivées
+      const activeRows = matchingRows.filter(
+        (r) => r.is_pending !== true && r.is_active !== false
+      );
+      const pendingRows = matchingRows.filter(
+        (r) =>
+          r.is_pending === true ||
+          (r.is_active === false && r.is_verified === false)
+      );
+      const disabledRows = matchingRows.filter(
+        (r) => r.is_pending !== true && r.is_active === false && r.is_verified !== false
+      );
 
-      // 1. Vérification directe avec Supabase Auth (si un compte Auth existe pour cette pharmacie)
-      const { data: signInData, error: signInError } =
-        await sb.auth.signInWithPassword({
-          email: cleanEmail,
-          password: cleanPassword,
-        });
-
-      if (!signInError && signInData?.session) {
-        const metaPharmaId = signInData.user?.user_metadata?.pharmacy_id;
-        let assignedPharma =
-          matchedPharma.id === metaPharmaId || !metaPharmaId
-            ? matchedPharma
-            : pharmacies.find(
-                (p) =>
-                  p.id === metaPharmaId &&
-                  p.email_pro?.toLowerCase() === cleanEmail.toLowerCase()
-              );
-
-        if (!assignedPharma && metaPharmaId) {
-          try {
-            const { data: dbByMeta } = await sb
-              .from('pharmacies')
-              .select('*')
-              .eq('id', metaPharmaId)
-              .ilike('email_pro', cleanEmail)
-              .maybeSingle();
-            if (dbByMeta?.id) {
-              const { mot_de_passe: _omit, ...safeMeta } = dbByMeta as any;
-              assignedPharma = safeMeta as Pharmacie;
-              updatePharmacySuperAdmin(dbByMeta.id, safeMeta as Pharmacie);
-            }
-          } catch {}
-        }
-
-        if (!assignedPharma || assignedPharma.is_active === false) {
-          setErrorMsg('Email ou mot de passe incorrect.');
-          setLoading(false);
-          return;
-        }
-
-        try {
-          const { data: dbPharma } = await sb
-            .from('pharmacies')
-            .select('*')
-            .eq('id', assignedPharma.id)
-            .maybeSingle();
-
-          if (dbPharma) {
-            const { mot_de_passe: _omit, ...safeDbPharma } = dbPharma as any;
-            assignedPharma = { ...assignedPharma, ...(safeDbPharma as Pharmacie) };
-            updatePharmacySuperAdmin(dbPharma.id, safeDbPharma as Pharmacie);
+      // 2a. Vérification sur les officines validées et actives via mot_de_passe (hash salé ou legacy clair)
+      for (const candidate of activeRows) {
+        const storedHash =
+          typeof candidate.mot_de_passe === 'string'
+            ? candidate.mot_de_passe.trim()
+            : '';
+        if (storedHash) {
+          const isValidStoredPass = await verifyPasswordClient(
+            cleanPassword,
+            storedHash
+          );
+          if (isValidStoredPass) {
+            completePharmaLogin(candidate, normalizedEmail);
+            return;
           }
-        } catch (dbErr) {
-          console.warn('DB fetch at login fallback:', dbErr);
         }
+      }
 
-        localStorage.setItem('role', 'pharma');
-        localStorage.setItem('efa_garde_role', 'pharma');
-        localStorage.removeItem('is_super_admin');
-        localStorage.removeItem('super_admin_token');
-        localStorage.setItem('pharma_id', assignedPharma.id);
-        localStorage.setItem('efa_active_pharma_id', assignedPharma.id);
+      // 2b. Fallback Supabase Auth uniquement pour les anciens comptes gérés par Auth (et jamais sans correspondance email_pro)
+      if (activeRows.length > 0) {
+        try {
+          const { data: signInData, error: signInError } =
+            await sb.auth.signInWithPassword({
+              email: normalizedEmail,
+              password: cleanPassword,
+            });
 
-        setSession({
-          role: 'pharma_active',
-          pharmaId: assignedPharma.id,
-          pharmacieNom: assignedPharma.nom,
-          email: cleanEmail,
-          createdAt: new Date().toISOString(),
-        });
+          if (!signInError && signInData?.session) {
+            const metaPharmaId = signInData.user?.user_metadata?.pharmacy_id;
+            const assignedRow = metaPharmaId
+              ? activeRows.find((r) => r.id === metaPharmaId)
+              : activeRows[0];
 
-        void registerUserInDB({
-          auth_user_id: signInData.user?.id || null,
-          email: cleanEmail,
-          nom: assignedPharma.titulaire || assignedPharma.nom || cleanEmail,
-          role: 'pharma',
-          telephone: assignedPharma.tel || null,
-          pharmacie_id: assignedPharma.id,
-        });
+            if (assignedRow) {
+              completePharmaLogin(
+                assignedRow,
+                normalizedEmail,
+                signInData.user?.id || null
+              );
+              return;
+            }
+          }
+        } catch {}
+      }
 
+      // 3. Si une officine correspondante est encore en attente de validation
+      if (activeRows.length === 0 && pendingRows.length > 0) {
+        const pendingCandidate = pendingRows[0];
+        const pendingPass =
+          typeof pendingCandidate.mot_de_passe === 'string'
+            ? pendingCandidate.mot_de_passe.trim()
+            : '';
+        const pendingPassOk = pendingPass
+          ? await verifyPasswordClient(cleanPassword, pendingPass)
+          : true;
+
+        setErrorMsg(
+          pendingPassOk
+            ? "Votre pharmacie est en attente de validation par l'administrateur."
+            : 'Email ou mot de passe incorrect.'
+        );
         setLoading(false);
-        onSuccess(assignedPharma.id);
         return;
       }
 
-      // 2. Vérification stricte du mot de passe enregistré sur cette pharmacie dans Supabase
-      if (storedPasswordHash) {
-        const isValidStoredPass = await verifyPasswordClient(
-          cleanPassword,
-          storedPasswordHash
-        );
-        if (!isValidStoredPass) {
-          setErrorMsg('Email ou mot de passe incorrect.');
+      // 4. Si officine désactivée après validation
+      if (activeRows.length === 0 && disabledRows.length > 0) {
+        const disabledCandidate = disabledRows[0];
+        const disabledPass =
+          typeof disabledCandidate.mot_de_passe === 'string'
+            ? disabledCandidate.mot_de_passe.trim()
+            : '';
+        if (disabledPass && (await verifyPasswordClient(cleanPassword, disabledPass))) {
+          setErrorMsg(
+            "Cette pharmacie est actuellement désactivée. Contactez l'administration."
+          );
           setLoading(false);
           return;
         }
-
-        localStorage.setItem('role', 'pharma');
-        localStorage.setItem('efa_garde_role', 'pharma');
-        localStorage.removeItem('is_super_admin');
-        localStorage.removeItem('super_admin_token');
-        localStorage.setItem('pharma_id', matchedPharma.id);
-        localStorage.setItem('efa_active_pharma_id', matchedPharma.id);
-
-        setSession({
-          role: 'pharma_active',
-          pharmaId: matchedPharma.id,
-          pharmacieNom: matchedPharma.nom,
-          email: cleanEmail,
-          createdAt: new Date().toISOString(),
-        });
-
-        setLoading(false);
-        onSuccess(matchedPharma.id);
-        return;
       }
 
       setErrorMsg('Email ou mot de passe incorrect.');
       setLoading(false);
     } catch {
-      setErrorMsg("Erreur lors de la connexion. Veuillez réessayer.");
+      setErrorMsg('Erreur lors de la connexion. Veuillez réessayer.');
       setLoading(false);
     }
   };

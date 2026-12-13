@@ -95,7 +95,7 @@ export async function verifyPasswordClient(
     }
     return diff === 0;
   }
-  return stored === clean;
+  return stored.trim() === clean;
 }
 
 // 2. VALIDATION STRICTE DES DONNÉES MÉTIER (PRIX, QUANTITÉS, CONTACTS)

@@ -270,6 +270,15 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
         );
         return;
       }
+      const normalizedEmail = stripHtml(emailPro).trim().toLowerCase();
+      if (!normalizedEmail) {
+        setErrorMsg('Email professionnel obligatoire.');
+        return;
+      }
+      if (!validateEmail(normalizedEmail)) {
+        setErrorMsg("Format d'email professionnel invalide.");
+        return;
+      }
       if (!numeroOrdre.trim()) {
         setErrorMsg(
           "Le Numéro d'agrément officiel de l'officine est obligatoire."
@@ -282,12 +291,12 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
         );
         return;
       }
-      if (motDePasse.length < 6) {
+      if (motDePasse.trim().length < 6) {
         setErrorMsg('Le mot de passe doit comporter au moins 6 caractères.');
         return;
       }
-      if (confirmMotDePasse && motDePasse !== confirmMotDePasse) {
-        setErrorMsg('Les mots de passe ne correspondent pas.');
+      if (motDePasse.trim() !== confirmMotDePasse.trim()) {
+        setErrorMsg('Les deux mots de passe ne correspondent pas.');
         return;
       }
     } else if (isSuperAdminMode) {
@@ -418,8 +427,8 @@ export const RegisterPharmacyModal: React.FC<RegisterPharmacyModalProps> = ({
           is_garde: garde,
           piece_url: resolvedPieceUrl,
           photo_url: resolvedPhotoUrl,
-          email_pro: stripHtml(emailPro).toLowerCase(),
-          mot_de_passe: motDePasse,
+          email_pro: stripHtml(emailPro).trim().toLowerCase(),
+          mot_de_passe: motDePasse.trim(),
           lat: numLat,
           lng: numLng,
         });
