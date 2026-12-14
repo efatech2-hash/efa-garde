@@ -94,6 +94,11 @@ import {
   ExternalLink,
   Upload,
   Image as ImageIcon,
+  Settings,
+  Copy,
+  Printer,
+  QrCode,
+  Lock,
 } from 'lucide-react';
 
 const SUPER_ADMIN_TOKEN_KEY = 'super_admin_token';
@@ -162,8 +167,36 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     ? Math.max(1, Math.ceil((gateLockUntilMs! - gateNowMs) / 60000))
     : 0;
 
-  // Navigation Onglets Super Admin ('souscriptions' | 'abonnements' | 'pharmacies' | 'messages' | 'signalements' | 'publicites')
-  const [activeTab, setActiveTab] = useState<'souscriptions' | 'abonnements' | 'pharmacies' | 'messages' | 'signalements' | 'publicites'>('pharmacies');
+  // Étape 2 Login Super Admin (2FA Google Authenticator / Code de secours)
+  const [twoFactorChallengeToken, setTwoFactorChallengeToken] = useState<string | null>(null);
+  const [twoFactorInputCode, setTwoFactorInputCode] = useState('');
+  const [useBackupCodeMode, setUseBackupCodeMode] = useState(false);
+
+  // Paramètres Super Admin > Sécurité (2FA TOTP)
+  const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
+  const [remainingBackupCodesCount, setRemainingBackupCodesCount] = useState(0);
+  const [twoFactorStatusLoading, setTwoFactorStatusLoading] = useState(false);
+  const [twoFactorSetupData, setTwoFactorSetupData] = useState<{
+    qrCodeDataUrl: string;
+    manualSecret: string;
+    issuer: string;
+    account: string;
+  } | null>(null);
+  const [twoFactorConfirmCode, setTwoFactorConfirmCode] = useState('');
+  const [twoFactorSetupLoading, setTwoFactorSetupLoading] = useState(false);
+  const [twoFactorConfirmLoading, setTwoFactorConfirmLoading] = useState(false);
+  const [twoFactorActionError, setTwoFactorActionError] = useState<string | null>(null);
+  const [newlyGeneratedBackupCodes, setNewlyGeneratedBackupCodes] = useState<string[] | null>(null);
+  const [isDisableModalOpen, setIsDisableModalOpen] = useState(false);
+  const [disablePassword, setDisablePassword] = useState('');
+  const [disableCode, setDisableCode] = useState('');
+  const [disableLoading, setDisableLoading] = useState(false);
+  const [disableError, setDisableError] = useState<string | null>(null);
+  const [copiedManualSecret, setCopiedManualSecret] = useState(false);
+  const [copiedBackupCodes, setCopiedBackupCodes] = useState(false);
+
+  // Navigation Onglets Super Admin ('souscriptions' | 'abonnements' | 'pharmacies' | 'messages' | 'signalements' | 'publicites' | 'parametres')
+  const [activeTab, setActiveTab] = useState<'souscriptions' | 'abonnements' | 'pharmacies' | 'messages' | 'signalements' | 'publicites' | 'parametres'>('pharmacies');
 
   // Messagerie Super Admin <-> Pharmacies
   const [selectedChatPharma, setSelectedChatPharma] = useState<Pharmacie | null>(null);
@@ -386,6 +419,167 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     }
   };
 
+  const fetchTwoFactorStatus = async () => {
+    const token = localStorage.getItem(SUPER_ADMIN_TOKEN_KEY);
+    if (!token) return;
+    setTwoFactorStatusLoading(true);
+    try {
+      const res = await fetch('/api/admin/2fa', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        setTwoFactorEnabled(Boolean(data.twoFactorEnabled));
+        setRemainingBackupCodesCount(Number(data.remainingBackupCodesCount || 0));
+      }
+    } catch {
+      // Silencieux en mode hors-ligne
+    } finally {
+      setTwoFactorStatusLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      fetchTwoFactorStatus();
+    }
+  }, [isAuthenticated]);
+
+  const handleStartTwoFactorSetup = async () => {
+    const token = localStorage.getItem(SUPER_ADMIN_TOKEN_KEY);
+    if (!token || twoFactorSetupLoading) return;
+    setTwoFactorActionError(null);
+    setNewlyGeneratedBackupCodes(null);
+    setTwoFactorConfirmCode('');
+    setTwoFactorSetupLoading(true);
+    try {
+      const res = await fetch('/api/admin/2fa', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action: 'setup' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.qrCodeDataUrl || !data?.manualSecret) {
+        setTwoFactorActionError(
+          data?.error || 'Impossible de démarrer la configuration 2FA.'
+        );
+        return;
+      }
+      setTwoFactorSetupData({
+        qrCodeDataUrl: String(data.qrCodeDataUrl),
+        manualSecret: String(data.manualSecret),
+        issuer: String(data.issuer || 'EFA GARDE'),
+        account: String(data.account || ''),
+      });
+    } catch {
+      setTwoFactorActionError("Impossible de joindre le serveur 2FA.");
+    } finally {
+      setTwoFactorSetupLoading(false);
+    }
+  };
+
+  const handleConfirmTwoFactorSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const token = localStorage.getItem(SUPER_ADMIN_TOKEN_KEY);
+    if (!token || twoFactorConfirmLoading) return;
+    setTwoFactorActionError(null);
+    setTwoFactorConfirmLoading(true);
+    try {
+      const res = await fetch('/api/admin/2fa', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          action: 'confirm',
+          code: twoFactorConfirmCode.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.twoFactorEnabled) {
+        setTwoFactorActionError(
+          data?.error || 'Code à 6 chiffres invalide.'
+        );
+        return;
+      }
+      setTwoFactorSetupData(null);
+      setTwoFactorConfirmCode('');
+      setTwoFactorEnabled(true);
+      setRemainingBackupCodesCount(Number(data?.remainingBackupCodesCount || 8));
+      setNewlyGeneratedBackupCodes(
+        Array.isArray(data?.backupCodes) ? data.backupCodes : []
+      );
+      showToast('Double authentification 2FA activée');
+    } catch {
+      setTwoFactorActionError("Impossible de joindre le serveur 2FA.");
+    } finally {
+      setTwoFactorConfirmLoading(false);
+    }
+  };
+
+  const handleDisableTwoFactor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const token = localStorage.getItem(SUPER_ADMIN_TOKEN_KEY);
+    if (!token || disableLoading) return;
+    setDisableError(null);
+    setDisableLoading(true);
+    try {
+      const res = await fetch('/api/admin/2fa', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          action: 'disable',
+          password: disablePassword.trim(),
+          code: disableCode.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setDisableError(
+          data?.error || 'Mot de passe ou code 2FA actuel invalide.'
+        );
+        return;
+      }
+      setTwoFactorEnabled(false);
+      setRemainingBackupCodesCount(0);
+      setTwoFactorSetupData(null);
+      setNewlyGeneratedBackupCodes(null);
+      setDisablePassword('');
+      setDisableCode('');
+      setIsDisableModalOpen(false);
+      showToast('Double authentification 2FA désactivée');
+    } catch {
+      setDisableError("Impossible de joindre le serveur 2FA.");
+    } finally {
+      setDisableLoading(false);
+    }
+  };
+
+  const handleCopyText = async (text: string, type: 'secret' | 'codes') => {
+    try {
+      await navigator.clipboard.writeText(text);
+      if (type === 'secret') {
+        setCopiedManualSecret(true);
+        setTimeout(() => setCopiedManualSecret(false), 2500);
+      } else {
+        setCopiedBackupCodes(true);
+        setTimeout(() => setCopiedBackupCodes(false), 2500);
+      }
+    } catch {
+      // Clipboard indisponible
+    }
+  };
+
   const handleGateLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isGateSubmitting) return;
@@ -405,12 +599,22 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       const data = await res.json().catch(() => ({}));
 
       if (res.ok) {
+        if (data?.requires2FA && data?.challengeToken) {
+          setGateLockUntilMs(null);
+          setGateError(null);
+          setTwoFactorChallengeToken(String(data.challengeToken));
+          setTwoFactorInputCode('');
+          setUseBackupCodeMode(false);
+          return;
+        }
+
         const token = data?.super_admin_token || data?.token;
         if (!token || !parseAndValidateAdminJwtStructure(token)) {
           setGateError('Jeton d’authentification invalide reçu du serveur.');
           return;
         }
         setGateLockUntilMs(null);
+        setTwoFactorChallengeToken(null);
         localStorage.setItem(SUPER_ADMIN_TOKEN_KEY, token);
         localStorage.setItem('is_super_admin', 'true');
         await syncSupabaseAdminSession(cleanE, cleanP);
@@ -449,9 +653,103 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     }
   };
 
+  const handleGateTwoFactorSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isGateSubmitting || !twoFactorChallengeToken) return;
+    setGateError(null);
+
+    const cleanE = gateEmail.trim().toLowerCase();
+    const cleanP = gatePassword.trim();
+
+    setIsGateSubmitting(true);
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          challengeToken: twoFactorChallengeToken,
+          ...(useBackupCodeMode
+            ? { useBackupCode: true, backupCode: twoFactorInputCode.trim() }
+            : { totpCode: twoFactorInputCode.trim() }),
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+
+      if (res.ok) {
+        const token = data?.super_admin_token || data?.token;
+        if (!token || !parseAndValidateAdminJwtStructure(token)) {
+          setGateError('Jeton d’authentification invalide reçu du serveur.');
+          return;
+        }
+        setGateLockUntilMs(null);
+        setTwoFactorChallengeToken(null);
+        setTwoFactorInputCode('');
+        setUseBackupCodeMode(false);
+        setGatePassword('');
+        localStorage.setItem(SUPER_ADMIN_TOKEN_KEY, token);
+        localStorage.setItem('is_super_admin', 'true');
+        await syncSupabaseAdminSession(cleanE, cleanP);
+        refreshPubs();
+        setIsAuthenticated(true);
+        showToast(
+          data?.usedBackupCode
+            ? 'Connexion réussie avec un code de secours (usage unique)'
+            : 'Connexion Super Admin réussie'
+        );
+        window.location.hash = '/efa-admin';
+        return;
+      }
+
+      if (data?.challengeExpired) {
+        setTwoFactorChallengeToken(null);
+        setTwoFactorInputCode('');
+        setUseBackupCodeMode(false);
+        setGateLockUntilMs(null);
+        setGateError(
+          data?.error || 'Session de vérification expirée. Veuillez vous reconnecter.'
+        );
+        return;
+      }
+
+      if (res.status === 429 || data?.locked) {
+        const parsedUntil = data?.lockedUntil
+          ? new Date(data.lockedUntil).getTime()
+          : NaN;
+        const retrySecs = Number(data?.retryAfterSeconds || 300);
+        const lockMs = Number.isFinite(parsedUntil)
+          ? parsedUntil
+          : Date.now() + Math.max(1, retrySecs) * 1000;
+        setGateLockUntilMs(lockMs);
+        setGateNowMs(Date.now());
+        setGateError(null);
+        return;
+      }
+
+      setGateLockUntilMs(null);
+      setGateError(
+        data?.error || 'Code de vérification invalide.'
+      );
+    } catch {
+      setGateError(
+        "Impossible de joindre le serveur d'authentification Super Admin."
+      );
+    } finally {
+      setIsGateSubmitting(false);
+    }
+  };
+
   const handleLogout = () => {
     localStorage.removeItem(SUPER_ADMIN_TOKEN_KEY);
     localStorage.removeItem('is_super_admin');
+    setTwoFactorChallengeToken(null);
+    setTwoFactorInputCode('');
+    setUseBackupCodeMode(false);
+    setTwoFactorSetupData(null);
+    setNewlyGeneratedBackupCodes(null);
+    setDisablePassword('');
+    setDisableCode('');
+    setGatePassword('');
     const sb = getSupabaseClient();
     if (sb) {
       sb.auth.signOut().catch(() => {});
@@ -928,13 +1226,17 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           {/* Header */}
           <div className="text-center space-y-2">
             <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center font-bold text-2xl shadow-lg">
-              👑
+              {twoFactorChallengeToken ? <ShieldCheck className="w-7 h-7" /> : '👑'}
             </div>
             <h1 className="text-2xl font-black text-white tracking-tight">
-              Espace Super Admin
+              {twoFactorChallengeToken ? 'Vérification 2FA' : 'Espace Super Admin'}
             </h1>
             <p className="text-xs text-amber-200/80 font-medium">
-              Accès ultra-sécurisé réservé à l'administration EFA GARDE Togo
+              {twoFactorChallengeToken
+                ? useBackupCodeMode
+                  ? 'Entrez l’un de vos codes de secours à usage unique'
+                  : 'Entrez le code à 6 chiffres de Google Authenticator'
+                : "Accès ultra-sécurisé réservé à l'administration EFA GARDE Togo"}
             </p>
           </div>
 
@@ -945,79 +1247,161 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             </div>
           )}
 
-          <form onSubmit={handleGateLogin} className="space-y-4">
-            <div className="space-y-1">
-              <label className="text-xs font-bold text-slate-300">
-                Email Super Admin :
-              </label>
-              <input
-                type="email"
-                required
-                value={gateEmail}
-                onChange={(e) => setGateEmail(e.target.value)}
-                placeholder="admin@efagarde.tg"
-                className="w-full bg-slate-800 text-white px-4 py-3 rounded-xl border border-slate-700 text-sm focus:outline-none focus:border-amber-400 shadow-inner font-mono"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-xs font-bold text-slate-300">
-                Mot de passe Super Admin :
-              </label>
-              <div className="relative">
+          {!twoFactorChallengeToken ? (
+            <form onSubmit={handleGateLogin} className="space-y-4">
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-300">
+                  Email Super Admin :
+                </label>
                 <input
-                  type={showGatePassword ? "text" : "password"}
+                  type="email"
                   required
-                  value={gatePassword}
-                  onChange={(e) => setGatePassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full bg-slate-800 text-white pl-4 pr-10 py-3 rounded-xl border border-slate-700 text-sm focus:outline-none focus:border-amber-400 shadow-inner font-mono"
+                  value={gateEmail}
+                  onChange={(e) => setGateEmail(e.target.value)}
+                  placeholder="admin@efagarde.tg"
+                  className="w-full bg-slate-800 text-white px-4 py-3 rounded-xl border border-slate-700 text-sm focus:outline-none focus:border-amber-400 shadow-inner font-mono"
                 />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-300">
+                  Mot de passe Super Admin :
+                </label>
+                <div className="relative">
+                  <input
+                    type={showGatePassword ? "text" : "password"}
+                    required
+                    value={gatePassword}
+                    onChange={(e) => setGatePassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full bg-slate-800 text-white pl-4 pr-10 py-3 rounded-xl border border-slate-700 text-sm focus:outline-none focus:border-amber-400 shadow-inner font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowGatePassword(!showGatePassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 cursor-pointer text-gray-500 hover:text-gray-300 transition-colors p-1"
+                    aria-label={showGatePassword ? "Masquer le mot de passe" : "Afficher le mot de passe"}
+                  >
+                    {showGatePassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isGateSubmitting}
+                className="w-full min-h-[50px] py-3.5 px-6 rounded-2xl bg-amber-500 hover:bg-amber-400 active:bg-amber-300 text-slate-950 font-black text-sm shadow-xl shadow-amber-500/30 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98 disabled:opacity-60"
+              >
+                <span>
+                  {isGateSubmitting ? 'Vérification...' : 'Déverrouiller le Super Admin'}
+                </span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+
+              {isGateLocked && (
+                <p className="text-xs text-red-400 text-center font-semibold pt-0.5">
+                  Trop de tentatives, réessayez dans 5 minutes. Il reste {gateRemainingMinutes} min.
+                </p>
+              )}
+
+              <p className="text-[11px] text-slate-400 text-center font-medium">
+                3 tentatives max, blocage 5 min.
+              </p>
+            </form>
+          ) : (
+            <form onSubmit={handleGateTwoFactorSubmit} className="space-y-4">
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-300">
+                  {useBackupCodeMode
+                    ? 'Code de secours (8 caractères) :'
+                    : 'Code Google Authenticator (6 chiffres) :'}
+                </label>
+                <input
+                  type="text"
+                  inputMode={useBackupCodeMode ? 'text' : 'numeric'}
+                  autoComplete="one-time-code"
+                  autoFocus
+                  required
+                  maxLength={useBackupCodeMode ? 12 : 6}
+                  value={twoFactorInputCode}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setTwoFactorInputCode(
+                      useBackupCodeMode
+                        ? val.toUpperCase()
+                        : val.replace(/\D/g, '').slice(0, 6)
+                    );
+                  }}
+                  placeholder={useBackupCodeMode ? 'XXXX-XXXX' : '000000'}
+                  className="w-full bg-slate-800 text-white px-4 py-3.5 rounded-xl border border-slate-700 text-lg text-center tracking-[0.25em] focus:outline-none focus:border-amber-400 shadow-inner font-mono"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isGateSubmitting}
+                className="w-full min-h-[50px] py-3.5 px-6 rounded-2xl bg-amber-500 hover:bg-amber-400 active:bg-amber-300 text-slate-950 font-black text-sm shadow-xl shadow-amber-500/30 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98 disabled:opacity-60"
+              >
+                <span>
+                  {isGateSubmitting ? 'Vérification...' : 'Vérifier et entrer'}
+                </span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+
+              {isGateLocked && (
+                <p className="text-xs text-red-400 text-center font-semibold pt-0.5">
+                  Trop de tentatives, réessayez dans 5 minutes. Il reste {gateRemainingMinutes} min.
+                </p>
+              )}
+
+              <div className="text-center space-y-1.5 pt-1">
                 <button
                   type="button"
-                  onClick={() => setShowGatePassword(!showGatePassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 cursor-pointer text-gray-500 hover:text-gray-300 transition-colors p-1"
-                  aria-label={showGatePassword ? "Masquer le mot de passe" : "Afficher le mot de passe"}
+                  onClick={() => {
+                    setUseBackupCodeMode(!useBackupCodeMode);
+                    setTwoFactorInputCode('');
+                    setGateError(null);
+                  }}
+                  className="text-xs font-bold text-amber-400 hover:text-amber-300 underline cursor-pointer"
                 >
-                  {showGatePassword ? (
-                    <EyeOff className="w-4 h-4" />
-                  ) : (
-                    <Eye className="w-4 h-4" />
-                  )}
+                  {useBackupCodeMode
+                    ? 'Utiliser le code à 6 chiffres Google Authenticator'
+                    : 'Utiliser un code de secours'}
                 </button>
+                <p className="text-[11px] text-slate-400 font-medium">
+                  3 tentatives max, blocage 5 min.
+                </p>
               </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={isGateSubmitting}
-              className="w-full min-h-[50px] py-3.5 px-6 rounded-2xl bg-amber-500 hover:bg-amber-400 active:bg-amber-300 text-slate-950 font-black text-sm shadow-xl shadow-amber-500/30 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98 disabled:opacity-60"
-            >
-              <span>
-                {isGateSubmitting ? 'Vérification...' : 'Déverrouiller le Super Admin'}
-              </span>
-              <ChevronRight className="w-4 h-4" />
-            </button>
-
-            {isGateLocked && (
-              <p className="text-xs text-red-400 text-center font-semibold pt-0.5">
-                Trop de tentatives, réessayez dans 5 minutes. Il reste {gateRemainingMinutes} min.
-              </p>
-            )}
-
-            <p className="text-[11px] text-slate-400 text-center font-medium">
-              3 tentatives max, blocage 5 min.
-            </p>
-          </form>
+            </form>
+          )}
 
           <div className="pt-2 border-t border-slate-800 text-center">
-            <button
-              type="button"
-              onClick={onNavigateToLogin}
-              className="text-xs text-slate-400 hover:text-white transition-colors cursor-pointer"
-            >
-              ← Retour à la connexion pharmacien
-            </button>
+            {twoFactorChallengeToken ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setTwoFactorChallengeToken(null);
+                  setTwoFactorInputCode('');
+                  setUseBackupCodeMode(false);
+                  setGateError(null);
+                }}
+                className="text-xs text-slate-400 hover:text-white transition-colors cursor-pointer"
+              >
+                ← Retour à l'étape précédente
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onNavigateToLogin}
+                className="text-xs text-slate-400 hover:text-white transition-colors cursor-pointer"
+              >
+                ← Retour à la connexion pharmacien
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -1219,6 +1603,24 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           >
             <Megaphone className="w-4 h-4" />
             <span>Publicités ({pubs.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('parametres')}
+            className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-black transition-all flex items-center gap-2 cursor-pointer ${
+              activeTab === 'parametres'
+                ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/20'
+                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+            }`}
+          >
+            <Settings className="w-4 h-4" />
+            <span>Paramètres & Sécurité</span>
+            {twoFactorEnabled && (
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-black">
+                2FA ON
+              </span>
+            )}
           </button>
         </div>
 
@@ -2500,7 +2902,332 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             )}
           </div>
         )}
+
+        {/* CONTENU ONGLET 6 : PARAMÈTRES SUPER ADMIN > SÉCURITÉ (2FA GOOGLE AUTHENTICATOR) */}
+        {activeTab === 'parametres' && (
+          <div className="space-y-6 animate-in fade-in">
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-xl space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-black text-white">
+                      Sécurité — Double Authentification (2FA)
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Protection TOTP Google Authenticator / Microsoft Authenticator réservée exclusivement au Super Admin.
+                    </p>
+                  </div>
+                </div>
+
+                <span
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black border self-start sm:self-auto ${
+                    twoFactorEnabled
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                      : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>
+                    {twoFactorStatusLoading
+                      ? 'Chargement...'
+                      : twoFactorEnabled
+                      ? '2FA Activée'
+                      : '2FA Désactivée'}
+                  </span>
+                </span>
+              </div>
+
+              {twoFactorActionError && (
+                <div className="p-3.5 rounded-xl bg-red-950/80 border border-red-500/60 text-red-200 text-xs font-semibold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                  <span>{twoFactorActionError}</span>
+                </div>
+              )}
+
+              {/* État 1 : 2FA non activée -> Bouton Activer + Écran de configuration QR */}
+              {!twoFactorEnabled && !twoFactorSetupData && (
+                <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-black text-white">
+                      Protéger le compte Super Admin par Google Authenticator
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      Un code à 6 chiffres renouvelé toutes les 30 secondes sera demandé après votre email et mot de passe.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleStartTwoFactorSetup}
+                    disabled={twoFactorSetupLoading}
+                    className="px-5 py-3 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs sm:text-sm shadow-lg shadow-amber-500/20 transition-all flex items-center justify-center gap-2 cursor-pointer shrink-0 disabled:opacity-60"
+                  >
+                    <QrCode className="w-4 h-4" />
+                    <span>
+                      {twoFactorSetupLoading
+                        ? 'Génération...'
+                        : 'Activer la double authentification'}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {/* État 2 : Setup en cours (QR Code + Secret manuel uniquement pendant ce setup) */}
+              {!twoFactorEnabled && twoFactorSetupData && (
+                <div className="bg-slate-950/80 border border-amber-500/40 rounded-2xl p-5 sm:p-6 space-y-5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-black text-amber-300">
+                      Configurer Google Authenticator / Microsoft Authenticator
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTwoFactorSetupData(null);
+                        setTwoFactorConfirmCode('');
+                        setTwoFactorActionError(null);
+                      }}
+                      className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      Annuler
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
+                    <div className="flex flex-col items-center justify-center bg-white rounded-2xl p-4 w-fit mx-auto shadow-lg">
+                      {twoFactorSetupData.qrCodeDataUrl.startsWith('data:image/png;base64,') && (
+                        <img
+                          src={twoFactorSetupData.qrCodeDataUrl}
+                          alt="QR Code Google Authenticator Super Admin"
+                          className="w-48 h-48 object-contain"
+                        />
+                      )}
+                      <span className="text-[11px] font-bold text-slate-700 mt-2">
+                        Scannez ce QR Code avec votre app
+                      </span>
+                    </div>
+
+                    <div className="space-y-4">
+                      <div className="space-y-1.5">
+                        <p className="text-xs font-bold text-slate-300">
+                          Ou saisissez la clé manuelle dans votre application :
+                        </p>
+                        <div className="flex items-center gap-2 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5">
+                          <code className="text-xs font-mono text-amber-300 break-all flex-1 select-all">
+                            {twoFactorSetupData.manualSecret}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopyText(twoFactorSetupData.manualSecret, 'secret')
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>{copiedManualSecret ? 'Copié' : 'Copier'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <form onSubmit={handleConfirmTwoFactorSetup} className="space-y-3">
+                        <div className="space-y-1">
+                          <label className="text-xs font-bold text-slate-300">
+                            Entrez le code à 6 chiffres affiché dans l’app pour confirmer :
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            required
+                            maxLength={6}
+                            value={twoFactorConfirmCode}
+                            onChange={(e) =>
+                              setTwoFactorConfirmCode(
+                                e.target.value.replace(/\D/g, '').slice(0, 6)
+                              )
+                            }
+                            placeholder="000000"
+                            className="w-full bg-slate-900 text-white px-4 py-3 rounded-xl border border-slate-700 text-base text-center tracking-[0.25em] font-mono focus:outline-none focus:border-amber-400"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={twoFactorConfirmLoading}
+                          className="w-full py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm cursor-pointer disabled:opacity-60"
+                        >
+                          {twoFactorConfirmLoading
+                            ? 'Vérification...'
+                            : 'Confirmer et activer la 2FA'}
+                        </button>
+                      </form>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Affichage unique des 8 codes de secours juste après activation */}
+              {newlyGeneratedBackupCodes && newlyGeneratedBackupCodes.length > 0 && (
+                <div className="bg-amber-500/10 border-2 border-amber-500/60 rounded-2xl p-5 space-y-4">
+                  <div className="flex items-start gap-3">
+                    <KeyRound className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                    <div>
+                      <h3 className="text-sm font-black text-white">
+                        Vos 8 codes de secours à usage unique
+                      </h3>
+                      <p className="text-xs text-amber-200 font-semibold mt-0.5">
+                        Gardez ces codes, si vous perdez votre téléphone, vous en aurez besoin.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {newlyGeneratedBackupCodes.map((code) => (
+                      <div
+                        key={code}
+                        className="bg-slate-950 border border-slate-700 rounded-xl py-2.5 px-3 text-center font-mono font-bold text-xs sm:text-sm text-emerald-300 select-all"
+                      >
+                        {code}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1 print:hidden">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyText(newlyGeneratedBackupCodes.join('\n'), 'codes')
+                      }
+                      className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>
+                        {copiedBackupCodes ? 'Codes copiés !' : 'Copier les 8 codes'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1.5 border border-slate-700 cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Imprimer</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* État 3 : 2FA déjà activée (jamais de secret affiché ici) -> Bouton Désactiver */}
+              {twoFactorEnabled && (
+                <div className="bg-slate-950/70 border border-emerald-500/30 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-black text-emerald-300 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Double authentification active via Google Authenticator</span>
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      Codes de secours restants disponibles :{' '}
+                      <strong className="text-white font-mono">
+                        {remainingBackupCodesCount}
+                      </strong>
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDisableError(null);
+                      setDisablePassword('');
+                      setDisableCode('');
+                      setIsDisableModalOpen(true);
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-red-950/70 hover:bg-red-900 border border-red-500/40 text-red-200 font-bold text-xs cursor-pointer shrink-0"
+                  >
+                    Désactiver 2FA
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </main>
+
+      {/* MODAL DÉSACTIVATION 2FA (Mot de passe + Code 2FA actuel requis) */}
+      {isDisableModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-base font-black text-white">
+                Désactiver la double authentification (2FA)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsDisableModalOpen(false)}
+                className="p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {disableError && (
+              <div className="p-3 rounded-xl bg-red-950/80 border border-red-500/60 text-red-200 text-xs font-semibold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                <span>{disableError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleDisableTwoFactor} className="space-y-4">
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-300">
+                  Mot de passe Super Admin actuel :
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={disablePassword}
+                  onChange={(e) => setDisablePassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full bg-slate-800 text-white px-4 py-3 rounded-xl border border-slate-700 text-sm font-mono focus:outline-none focus:border-red-400"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-300">
+                  Code 2FA actuel (6 chiffres Google Authenticator) :
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  maxLength={6}
+                  value={disableCode}
+                  onChange={(e) =>
+                    setDisableCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                  }
+                  placeholder="000000"
+                  className="w-full bg-slate-800 text-white px-4 py-3 rounded-xl border border-slate-700 text-base text-center tracking-[0.25em] font-mono focus:outline-none focus:border-red-400"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsDisableModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={disableLoading}
+                  className="px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-xs cursor-pointer disabled:opacity-60"
+                >
+                  {disableLoading ? 'Désactivation...' : 'Confirmer la désactivation'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Modal d'inspection de la conversation pour modération Super Admin */}
       {inspectConvoModal && (
