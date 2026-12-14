@@ -24,7 +24,40 @@ import {
   isValidSupabaseCredentials,
   isNetworkFetchError,
 } from '../lib/supabase.ts';
-import { validateUploadedFile, hashPasswordClient } from '../utils/security';
+import {
+  validateUploadedFile,
+  validateImageMagicBytes,
+  hashPasswordClient,
+  sanitizePlainText,
+  PHARMACY_SELF_UPDATE_FIELDS,
+  CLIENT_SELF_FIELDS,
+  validateAllowlistedFields,
+} from '../utils/security';
+import { isSuperAdminSessionActive } from '../lib/adminAuth';
+import { recordAuditEvent } from './auditService';
+
+export async function mutatePharmacyViaAdminApi(
+  pharmacyId: string,
+  patch: Record<string, any>,
+  auditAction: 'VALIDATE_PHARMACY' | 'REJECT_PHARMACY' | 'CHANGE_PLAN' | 'UPDATE_PHARMACY' | 'DELETE_PHARMACY'
+): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  const token = localStorage.getItem('super_admin_token');
+  if (!token) return false;
+  try {
+    const res = await fetch('/api/admin/pharmacies', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ pharmacyId, patch, auditAction }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
 
 /* =========================================================
    EFA GARDE - STORE 100% SUPABASE SANS LOCALSTORAGE DONNÉES
@@ -1268,10 +1301,46 @@ export async function fetchPendingPharmacies(): Promise<PharmaciePending[]> {
 export async function addPendingPharmacy(
   entry: Omit<PharmaciePending, 'id' | 'status' | 'created_at'>
 ): Promise<PharmaciePending> {
+  // Protection Mass Assignment : détecte et bloque tout champ privilégié injecté
+  const rawRecord = entry as Record<string, any>;
+  const forbiddenKeys = [
+    'is_admin',
+    'role',
+    'subscription_status',
+    'subscription_plan',
+    'subscription_end_at',
+    'is_star',
+    'is_premium',
+    'etoile_doree',
+    'is_always_visible',
+    'is_active',
+    'is_verified',
+    'plan',
+  ].filter((k) => rawRecord[k] !== undefined && !(k === 'subscription_status' && rawRecord[k] === 'AFFICHAGE_SIMPLE'));
+  if (forbiddenKeys.length > 0) {
+    void recordAuditEvent({
+      action: 'MASS_ASSIGNMENT_ATTEMPT',
+      actor_role: 'PHARMACIE_REGISTER',
+      actor_email: rawRecord.email_pro || null,
+      target_type: 'pharmacy_pending_insert',
+      new_value: { rejected_keys: forbiddenKeys },
+    });
+    throw new Error(
+      `Tentative de modification de champs protégés interdite (${forbiddenKeys.join(', ')}).`
+    );
+  }
+
   const id = generateUuid();
   const now = new Date().toISOString();
-  const cleanPhone = String(entry.phone || '').trim();
-  const cleanEmail = entry.email_pro?.trim().toLowerCase() || undefined;
+  const cleanNom = sanitizePlainText(entry.nom);
+  const cleanPhone = sanitizePlainText(entry.phone);
+  const cleanQuartier = sanitizePlainText(entry.quartier || 'Lomé') || 'Lomé';
+  const cleanAdresse = sanitizePlainText(entry.adresse || '');
+  const cleanHoraires = sanitizePlainText(entry.horaires || '24h/24') || '24h/24';
+  const cleanTitulaire = sanitizePlainText(entry.titulaire || 'Pharmacien Titulaire') || 'Pharmacien Titulaire';
+  const cleanIfu = entry.ifu ? sanitizePlainText(entry.ifu) : undefined;
+  const cleanOrdre = entry.numero_ordre ? sanitizePlainText(entry.numero_ordre).toUpperCase() : undefined;
+  const cleanEmail = entry.email_pro ? sanitizePlainText(entry.email_pro).toLowerCase() : undefined;
   const hashedPassword = entry.mot_de_passe?.trim()
     ? await hashPasswordClient(entry.mot_de_passe.trim())
     : null;
@@ -1283,10 +1352,14 @@ export async function addPendingPharmacy(
   const newPending: PharmaciePending = {
     ...safeEntry,
     id,
+    nom: cleanNom,
     phone: cleanPhone,
-    quartier: entry.quartier || 'Lomé',
-    adresse: entry.adresse || '',
-    titulaire: entry.titulaire || 'Pharmacien Titulaire',
+    quartier: cleanQuartier,
+    adresse: cleanAdresse,
+    titulaire: cleanTitulaire,
+    ifu: cleanIfu,
+    numero_ordre: cleanOrdre,
+    horaires: cleanHoraires,
     email_pro: cleanEmail,
     lat: safeLat,
     lng: safeLng,
@@ -1306,15 +1379,15 @@ export async function addPendingPharmacy(
 
   const pharmacyPayload: Record<string, any> = {
     id,
-    nom: entry.nom.trim(),
+    nom: cleanNom,
     phone: cleanPhone,
     tel: cleanPhone,
-    quartier: (entry.quartier || 'Lomé').trim(),
-    adresse: (entry.adresse || '').trim(),
-    horaires: (entry.horaires || '24h/24').trim(),
-    titulaire: (entry.titulaire || 'Pharmacien Titulaire').trim(),
-    ifu: entry.ifu?.trim() || null,
-    numero_ordre: entry.numero_ordre?.trim().toUpperCase() || null,
+    quartier: cleanQuartier,
+    adresse: cleanAdresse,
+    horaires: cleanHoraires,
+    titulaire: cleanTitulaire,
+    ifu: cleanIfu || null,
+    numero_ordre: cleanOrdre || null,
     email_pro: cleanEmail || null,
     mot_de_passe: hashedPassword,
     piece_url: entry.piece_url || null,
@@ -1495,6 +1568,17 @@ export async function addPendingPharmacy(
  * - Si la demande venait uniquement de l'ancienne table `pharmacies_pending`, l'insère dans `public.pharmacies`.
  */
 export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
+  if (!isSuperAdminSessionActive()) {
+    void recordAuditEvent({
+      action: 'MASS_ASSIGNMENT_ATTEMPT',
+      actor_role: 'USER',
+      target_id: id,
+      target_type: 'pharmacy_approve',
+      new_value: { attempted_action: 'approvePharmacySuperAdmin' },
+    });
+    return false;
+  }
+
   const now = new Date().toISOString();
   const memPending = memoryPendingPharmacies.find((p) => p.id === id);
   const found = memoryPharmacies.find((p) => p.id === id);
@@ -1614,35 +1698,51 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
           ...updateFields,
           ...(recoveredPass ? { mot_de_passe: recoveredPass } : {}),
         };
+
+        const rpcOk = await mutatePharmacyViaAdminApi(
+          existingPharmaRow.id,
+          attemptUpdate,
+          'VALIDATE_PHARMACY'
+        );
+
         let updateErr: any = null;
-        for (let attempt = 0; attempt < 12; attempt++) {
-          const res = await client
-            .from('pharmacies')
-            .update(attemptUpdate)
-            .eq('id', existingPharmaRow.id);
-          if (!res.error) {
-            updateErr = null;
+        if (!rpcOk) {
+          for (let attempt = 0; attempt < 12; attempt++) {
+            const res = await client
+              .from('pharmacies')
+              .update(attemptUpdate)
+              .eq('id', existingPharmaRow.id);
+            if (!res.error) {
+              updateErr = null;
+              break;
+            }
+            updateErr = res.error;
+            const colMatch =
+              String(res.error.message || '').match(/Could not find the '([^']+)' column/i) ||
+              String(res.error.message || '').match(/column "([^"]+)" of relation/i);
+            if (
+              colMatch?.[1] &&
+              colMatch[1] in attemptUpdate &&
+              colMatch[1] !== 'is_active' &&
+              colMatch[1] !== 'email_pro' &&
+              colMatch[1] !== 'mot_de_passe'
+            ) {
+              delete attemptUpdate[colMatch[1]];
+              continue;
+            }
             break;
           }
-          updateErr = res.error;
-          const colMatch =
-            String(res.error.message || '').match(/Could not find the '([^']+)' column/i) ||
-            String(res.error.message || '').match(/column "([^"]+)" of relation/i);
-          if (
-            colMatch?.[1] &&
-            colMatch[1] in attemptUpdate &&
-            colMatch[1] !== 'is_active' &&
-            colMatch[1] !== 'email_pro' &&
-            colMatch[1] !== 'mot_de_passe'
-          ) {
-            delete attemptUpdate[colMatch[1]];
-            continue;
+          if (updateErr) {
+            console.error('SUPABASE ERROR', updateErr);
+            return false;
           }
-          break;
-        }
-        if (updateErr) {
-          console.error('SUPABASE ERROR', updateErr);
-          return false;
+          void recordAuditEvent({
+            action: 'VALIDATE_PHARMACY',
+            target_id: existingPharmaRow.id,
+            target_type: 'pharmacy',
+            old_value: { is_pending: true, is_active: false },
+            new_value: { nom: updateFields.nom, is_pending: false, is_active: true, subscription_status: finalSubStatus },
+          });
         }
       } else {
         const hashedPendingPass =
@@ -2120,8 +2220,20 @@ export async function setPharmacySubscriptionStatusSuperAdmin(
   pharmacyId: string,
   status: 'ACTIVE' | 'AFFICHAGE_SIMPLE'
 ): Promise<Pharmacie | null> {
+  if (!isSuperAdminSessionActive()) {
+    void recordAuditEvent({
+      action: 'MASS_ASSIGNMENT_ATTEMPT',
+      actor_role: 'USER',
+      target_id: pharmacyId,
+      target_type: 'pharmacy_subscription',
+      new_value: { attempted_subscription_status: status },
+    });
+    return null;
+  }
+
   const now = new Date().toISOString();
   const idx = memoryPharmacies.findIndex((p) => p.id === pharmacyId);
+  const oldStatus = idx >= 0 ? memoryPharmacies[idx].subscription_status : undefined;
   const nextEndAt =
     status === 'ACTIVE'
       ? memoryPharmacies[idx]?.subscription_end_at ||
@@ -2145,26 +2257,37 @@ export async function setPharmacySubscriptionStatusSuperAdmin(
   }
 
   try {
-    const sb = getSupabaseClient();
-    if (sb && isValidUuid(pharmacyId)) {
-      const payload: Record<string, any> = {
-        subscription_status: status,
-        is_active: true,
-        updated_at: now,
-      };
-      if (status === 'ACTIVE' && nextEndAt) {
-        payload.subscription_end_at = nextEndAt;
-      }
-      const { error } = await sb
-        .from('pharmacies')
-        .update(payload)
-        .eq('id', pharmacyId);
-      if (error) {
-        await sb
+    const payload: Record<string, any> = {
+      subscription_status: status,
+      is_active: true,
+      updated_at: now,
+    };
+    if (status === 'ACTIVE' && nextEndAt) {
+      payload.subscription_end_at = nextEndAt;
+    }
+
+    const rpcOk = await mutatePharmacyViaAdminApi(pharmacyId, payload, 'CHANGE_PLAN');
+    if (!rpcOk) {
+      const sb = getSupabaseClient();
+      if (sb && isValidUuid(pharmacyId)) {
+        const { error } = await sb
           .from('pharmacies')
-          .update({ subscription_status: status })
+          .update(payload)
           .eq('id', pharmacyId);
+        if (error) {
+          await sb
+            .from('pharmacies')
+            .update({ subscription_status: status })
+            .eq('id', pharmacyId);
+        }
       }
+      void recordAuditEvent({
+        action: 'CHANGE_PLAN',
+        target_id: pharmacyId,
+        target_type: 'pharmacy',
+        old_value: { subscription_status: oldStatus || null },
+        new_value: { subscription_status: status },
+      });
     }
   } catch (err) {
     console.warn('[EFA] setPharmacySubscriptionStatusSuperAdmin error:', err);
@@ -2175,6 +2298,17 @@ export async function setPharmacySubscriptionStatusSuperAdmin(
 }
 
 export async function rejectPharmacySuperAdmin(id: string): Promise<boolean> {
+  if (!isSuperAdminSessionActive()) {
+    void recordAuditEvent({
+      action: 'MASS_ASSIGNMENT_ATTEMPT',
+      actor_role: 'USER',
+      target_id: id,
+      target_type: 'pharmacy_reject',
+      new_value: { attempted_action: 'rejectPharmacySuperAdmin' },
+    });
+    return false;
+  }
+
   const now = new Date().toISOString();
   const memPending = memoryPendingPharmacies.find((p) => p.id === id);
   memoryPendingPharmacies = memoryPendingPharmacies.filter((p) => p.id !== id);
@@ -2222,6 +2356,13 @@ export async function rejectPharmacySuperAdmin(id: string): Promise<boolean> {
         .update({ statut: 'rejected', updated_at: now })
         .eq('id', id);
     }
+    void recordAuditEvent({
+      action: 'REJECT_PHARMACY',
+      target_id: id,
+      target_type: 'pharmacy',
+      old_value: memPending ? { nom: memPending.nom, status: 'pending' } : { status: 'pending' },
+      new_value: { status: 'rejected' },
+    });
   } catch (err) {
     console.warn('[EFA] rejectPharmacySuperAdmin warning:', err);
   }
@@ -2262,29 +2403,113 @@ export function updatePharmacyStatus(
   return memoryPharmacies[idx];
 }
 
+/**
+ * Mise à jour strictement encadrée du profil d'une pharmacie par son titulaire :
+ * n'accepte QUE `PHARMACY_SELF_UPDATE_FIELDS` (`nom`, `tel`, `phone`, `adresse`,
+ * `quartier`, `horaires`, `description`, `photo_url`).
+ * Toute tentative d'injection (`subscription_status`, `is_admin`, `is_star`, etc.)
+ * est bloquée et journalisée dans `audit_logs` en `MASS_ASSIGNMENT_ATTEMPT`.
+ */
+export async function updatePharmacySelf(
+  pharmacieId: string,
+  rawUpdates: Record<string, any>
+): Promise<{ ok: boolean; pharmacy?: Pharmacie | null; error?: string }> {
+  const check = validateAllowlistedFields<Pharmacie>(
+    rawUpdates,
+    PHARMACY_SELF_UPDATE_FIELDS
+  );
+
+  if (!check.ok) {
+    const idx = memoryPharmacies.findIndex((p) => p.id === pharmacieId);
+    const current = idx >= 0 ? memoryPharmacies[idx] : undefined;
+    void recordAuditEvent({
+      action: 'MASS_ASSIGNMENT_ATTEMPT',
+      actor_id: pharmacieId,
+      actor_role: 'PHARMACIEN',
+      actor_email: current?.email_pro || null,
+      target_id: pharmacieId,
+      target_type: 'pharmacy_self_update',
+      old_value: current ? { subscription_status: current.subscription_status, plan: current.plan } : null,
+      new_value: { rejected_keys: check.rejectedKeys },
+    });
+    return {
+      ok: false,
+      error: `Champs interdits détectés (${check.rejectedKeys.join(', ')}). Modification bloquée.`,
+    };
+  }
+
+  const idx = memoryPharmacies.findIndex((p) => p.id === pharmacieId);
+  const sanitized = { ...check.sanitized, updated_at: new Date().toISOString() };
+  if (idx >= 0) {
+    memoryPharmacies[idx] = { ...memoryPharmacies[idx], ...sanitized };
+  }
+
+  try {
+    const sb = getSupabaseClient();
+    if (sb && isValidUuid(pharmacieId) && Object.keys(check.sanitized).length > 0) {
+      const { error } = await sb
+        .from('pharmacies')
+        .update(sanitized)
+        .eq('id', pharmacieId);
+      if (error) {
+        return { ok: false, error: error.message };
+      }
+    }
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Erreur mise à jour profil pharmacie' };
+  }
+
+  notifyChange();
+  return { ok: true, pharmacy: idx >= 0 ? memoryPharmacies[idx] : null };
+}
+
 export function updatePharmacyPlan(
   pharmacieId: string,
   plan: PlanType
 ): Pharmacie | null {
+  if (!isSuperAdminSessionActive()) {
+    void recordAuditEvent({
+      action: 'MASS_ASSIGNMENT_ATTEMPT',
+      actor_id: pharmacieId,
+      actor_role: 'PHARMACIEN',
+      target_id: pharmacieId,
+      target_type: 'pharmacy_plan_change',
+      new_value: { attempted_plan: plan },
+    });
+    throw new Error("Modification directe du plan interdite : réservée au Super Admin.");
+  }
+
   const idx = memoryPharmacies.findIndex((p) => p.id === pharmacieId);
   if (idx === -1) return null;
+  const oldPlan = memoryPharmacies[idx].plan;
   memoryPharmacies[idx] = { ...memoryPharmacies[idx], plan };
 
-  try {
-    const sb = getSupabaseClient();
-    if (sb) {
-      sb.from('pharmacies')
-        .update({
-          plan,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', pharmacieId)
-        .then(
-          () => {},
-          () => {}
-        );
+  void mutatePharmacyViaAdminApi(pharmacieId, { plan, updated_at: new Date().toISOString() }, 'CHANGE_PLAN').then((rpcOk) => {
+    if (!rpcOk) {
+      try {
+        const sb = getSupabaseClient();
+        if (sb) {
+          sb.from('pharmacies')
+            .update({
+              plan,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', pharmacieId)
+            .then(
+              () => {},
+              () => {}
+            );
+        }
+      } catch {}
+      void recordAuditEvent({
+        action: 'CHANGE_PLAN',
+        target_id: pharmacieId,
+        target_type: 'pharmacy',
+        old_value: { plan: oldPlan },
+        new_value: { plan },
+      });
     }
-  } catch {}
+  });
 
   notifyChange();
   return memoryPharmacies[idx];
@@ -2307,25 +2532,73 @@ export function updatePharmacySuperAdmin(
   pharmacieId: string,
   updates: Partial<Pharmacie>
 ): Pharmacie | null {
+  if (!isSuperAdminSessionActive()) {
+    void recordAuditEvent({
+      action: 'MASS_ASSIGNMENT_ATTEMPT',
+      actor_role: 'USER',
+      target_id: pharmacieId,
+      target_type: 'pharmacy_admin_update',
+      new_value: { rejected_keys: Object.keys(updates || {}) },
+    });
+    return null;
+  }
+
   const idx = memoryPharmacies.findIndex((p) => p.id === pharmacieId);
   if (idx === -1) return null;
-  memoryPharmacies[idx] = { ...memoryPharmacies[idx], ...updates };
-
-  try {
-    const sb = getSupabaseClient();
-    if (sb) {
-      sb.from('pharmacies')
-        .update({
-          ...updates,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', pharmacieId)
-        .then(
-          () => {},
-          () => {}
-        );
+  const previous = memoryPharmacies[idx];
+  const sanitizedUpdates: Partial<Pharmacie> = { ...updates };
+  for (const textKey of ['nom', 'adresse', 'quartier', 'horaires', 'titulaire', 'description'] as const) {
+    if (typeof (sanitizedUpdates as any)[textKey] === 'string') {
+      (sanitizedUpdates as any)[textKey] = sanitizePlainText((sanitizedUpdates as any)[textKey]);
     }
-  } catch {}
+  }
+  memoryPharmacies[idx] = { ...previous, ...sanitizedUpdates };
+
+  const isPlanChange =
+    'plan' in sanitizedUpdates ||
+    'subscription_status' in sanitizedUpdates ||
+    'subscription_plan' in sanitizedUpdates ||
+    'subscription_end_at' in sanitizedUpdates;
+  const auditAction = isPlanChange ? 'CHANGE_PLAN' : 'UPDATE_PHARMACY';
+
+  const dbPatch: Record<string, any> = {
+    ...sanitizedUpdates,
+    updated_at: new Date().toISOString(),
+  };
+  if (dbPatch.badge === undefined && 'badge' in sanitizedUpdates) {
+    dbPatch.badge = null;
+  }
+  if (dbPatch.subscription_end_at === undefined && 'subscription_end_at' in sanitizedUpdates) {
+    dbPatch.subscription_end_at = null;
+  }
+
+  void mutatePharmacyViaAdminApi(pharmacieId, dbPatch, auditAction).then((rpcOk) => {
+    if (!rpcOk) {
+      try {
+        const sb = getSupabaseClient();
+        if (sb) {
+          sb.from('pharmacies')
+            .update(dbPatch)
+            .eq('id', pharmacieId)
+            .then(
+              () => {},
+              () => {}
+            );
+        }
+      } catch {}
+      void recordAuditEvent({
+        action: auditAction,
+        target_id: pharmacieId,
+        target_type: 'pharmacy',
+        old_value: {
+          plan: previous.plan,
+          subscription_status: previous.subscription_status,
+          is_active: previous.is_active,
+        },
+        new_value: dbPatch,
+      });
+    }
+  });
 
   notifyChange();
   return memoryPharmacies[idx];
@@ -2340,6 +2613,17 @@ export async function activateSubscriptionInDB(
   pharmacyId: string,
   options: SubscriptionActivationOptions
 ): Promise<Pharmacie | null> {
+  if (!isSuperAdminSessionActive()) {
+    void recordAuditEvent({
+      action: 'MASS_ASSIGNMENT_ATTEMPT',
+      actor_role: 'USER',
+      target_id: pharmacyId,
+      target_type: 'activate_subscription',
+      new_value: { attempted_plan_type: options?.planType },
+    });
+    return null;
+  }
+  const prevPharma = memoryPharmacies.find((p) => p.id === pharmacyId);
   const { planType } = options;
   const now = new Date();
   const nowIso = now.toISOString();
@@ -2414,63 +2698,84 @@ export async function activateSubscriptionInDB(
       });
 
       let phErr: any = null;
-      for (let attempt = 0; attempt < 15; attempt++) {
-        const res = await client
-          .from('pharmacies')
-          .update(updatePayload)
-          .eq('id', pharmacyId);
-        phErr = res.error;
-        if (!phErr) break;
-        const msg = String(phErr.message || '');
-        const match =
-          msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]? of relation/i) ||
-          msg.match(/Could not find the ['"]?([a-zA-Z0-9_]+)['"]? column/i);
-        const missingCol = match?.[1];
-        if (missingCol && missingCol in updatePayload && !protectedCols.has(missingCol)) {
-          delete updatePayload[missingCol];
-          continue;
+      const rpcOk = await mutatePharmacyViaAdminApi(pharmacyId, updatePayload, 'CHANGE_PLAN');
+      if (!rpcOk) {
+        for (let attempt = 0; attempt < 15; attempt++) {
+          const res = await client
+            .from('pharmacies')
+            .update(updatePayload)
+            .eq('id', pharmacyId);
+          phErr = res.error;
+          if (!phErr) break;
+          const msg = String(phErr.message || '');
+          const match =
+            msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]? of relation/i) ||
+            msg.match(/Could not find the ['"]?([a-zA-Z0-9_]+)['"]? column/i);
+          const missingCol = match?.[1];
+          if (missingCol && missingCol in updatePayload && !protectedCols.has(missingCol)) {
+            delete updatePayload[missingCol];
+            continue;
+          }
+          break;
         }
-        break;
-      }
 
-      if (phErr) {
-        console.warn(
-          '[EFA GARDE] UPDATE pharmacies complet échoué, fallback essentiel:',
-          phErr.message
-        );
-        const { error: minPhErr } = await client
-          .from('pharmacies')
-          .update({
-            is_active: true,
-            is_pending: false,
-            subscription_status: 'ACTIVE',
-            subscription_plan: isPremium ? 'premium' : 'basic',
-            plan: exactPlanValue,
-            subscription_end_at: endIso,
-            etoile_doree: isPremium,
-            is_premium: isPremium,
-            updated_at: nowIso,
-          })
-          .eq('id', pharmacyId);
-        if (minPhErr) {
-          const { error: lastResErr } = await client
+        if (phErr) {
+          console.warn(
+            '[EFA GARDE] UPDATE pharmacies complet échoué, fallback essentiel:',
+            phErr.message
+          );
+          const { error: minPhErr } = await client
             .from('pharmacies')
             .update({
               is_active: true,
+              is_pending: false,
               subscription_status: 'ACTIVE',
+              subscription_plan: isPremium ? 'premium' : 'basic',
               plan: exactPlanValue,
+              subscription_end_at: endIso,
               etoile_doree: isPremium,
               is_premium: isPremium,
+              updated_at: nowIso,
             })
             .eq('id', pharmacyId);
-          if (lastResErr) {
-            console.error(
-              '[EFA GARDE] Erreur UPDATE pharmacies (abonnement):',
-              lastResErr
-            );
-            return null;
+          if (minPhErr) {
+            const { error: lastResErr } = await client
+              .from('pharmacies')
+              .update({
+                is_active: true,
+                subscription_status: 'ACTIVE',
+                plan: exactPlanValue,
+                etoile_doree: isPremium,
+                is_premium: isPremium,
+              })
+              .eq('id', pharmacyId);
+            if (lastResErr) {
+              console.error(
+                '[EFA GARDE] Erreur UPDATE pharmacies (abonnement):',
+                lastResErr
+              );
+              return null;
+            }
           }
         }
+        void recordAuditEvent({
+          action: 'CHANGE_PLAN',
+          target_id: pharmacyId,
+          target_type: 'pharmacy',
+          old_value: prevPharma
+            ? {
+                plan: prevPharma.plan,
+                subscription_status: prevPharma.subscription_status,
+                subscription_end_at: prevPharma.subscription_end_at || null,
+              }
+            : null,
+          new_value: {
+            plan: exactPlanValue,
+            subscription_status: 'ACTIVE',
+            subscription_end_at: endIso,
+            prix: exactPrix,
+          },
+        });
       }
 
       const currentPharma = memoryPharmacies.find((p) => p.id === pharmacyId);
@@ -3059,12 +3364,30 @@ export async function registerNewOrRecoverClientInDB(data: {
   numero_whatsapp: string;
   email?: string;
 }): Promise<{ client: Client; recoveredExisting: boolean }> {
-  const cleanNom = data.nom.trim().replace(/\s+/g, ' ');
-  const phoneNorm = normalizeClientPhone(data.numero_whatsapp);
+  // Protection Mass Assignment : allowlist stricte des champs client
+  const allowCheck = validateAllowlistedFields<Record<string, any>>(
+    data as Record<string, any>,
+    CLIENT_SELF_FIELDS
+  );
+  if (!allowCheck.ok) {
+    void recordAuditEvent({
+      action: 'MASS_ASSIGNMENT_ATTEMPT',
+      actor_role: 'CLIENT',
+      actor_email: data.email || null,
+      target_type: 'client_register',
+      new_value: { rejected_keys: allowCheck.rejectedKeys },
+    });
+    throw new Error(
+      `Champs non autorisés détectés (${allowCheck.rejectedKeys.join(', ')}).`
+    );
+  }
+
+  const cleanNom = sanitizePlainText(data.nom).replace(/\s+/g, ' ');
+  const phoneNorm = normalizeClientPhone(sanitizePlainText(data.numero_whatsapp));
   const cleanPhone = phoneNorm.isValid
     ? phoneNorm.canonical
-    : data.numero_whatsapp.trim().replace(/\s+/g, '');
-  const cleanEmail = data.email?.trim().toLowerCase() || '';
+    : sanitizePlainText(data.numero_whatsapp).replace(/\s+/g, '');
+  const cleanEmail = data.email ? sanitizePlainText(data.email).toLowerCase() : '';
   const now = new Date().toISOString();
 
   // 1. Anti-doublon : vérifie d'abord si ce numéro normalisé existe déjà
@@ -3672,6 +3995,16 @@ export async function validateSubscriptionPaymentAndGenerateCode(
   ok: boolean;
   error?: string;
 }> {
+  if (!isSuperAdminSessionActive()) {
+    void recordAuditEvent({
+      action: 'MASS_ASSIGNMENT_ATTEMPT',
+      actor_role: 'USER',
+      target_id: demandeId,
+      target_type: 'subscription_validate',
+      new_value: { attempted_action: 'validateSubscriptionPaymentAndGenerateCode' },
+    });
+    return { code: '', demande: null, ok: false, error: 'Action réservée au Super Admin.' };
+  }
   const code = customCode || Math.floor(1000 + Math.random() * 9000).toString();
   const nowDate = new Date();
   const now = nowDate.toISOString();
@@ -3875,60 +4208,77 @@ export async function validateSubscriptionPaymentAndGenerateCode(
           pharmaUpdate.etoile_doree = false;
           pharmaUpdate.is_premium = false;
         }
-        const protectedUpdateCols = new Set([
-          'is_active',
-          'plan',
-          'subscription_status',
-          'subscription_end_at',
-          'subscription_plan',
-          'etoile_doree',
-          'is_premium',
-        ]);
-        const updateAttempt: Record<string, any> = { ...pharmaUpdate };
-        let pharmaErr: any = null;
-        for (let attempt = 0; attempt < 6; attempt++) {
-          const res = await sb
-            .from('pharmacies')
-            .update(updateAttempt)
-            .eq('id', targetPharmaId);
-          pharmaErr = res.error;
-          if (!pharmaErr) break;
-          const msg = String(pharmaErr.message || '');
-          const match =
-            msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]? of relation/i) ||
-            msg.match(/Could not find the ['"]?([a-zA-Z0-9_]+)['"]? column/i);
-          const missingCol = match?.[1];
-          if (missingCol && missingCol in updateAttempt && !protectedUpdateCols.has(missingCol)) {
-            delete updateAttempt[missingCol];
-            continue;
+
+        const rpcOk = await mutatePharmacyViaAdminApi(targetPharmaId, pharmaUpdate, 'CHANGE_PLAN');
+        if (!rpcOk) {
+          const protectedUpdateCols = new Set([
+            'is_active',
+            'plan',
+            'subscription_status',
+            'subscription_end_at',
+            'subscription_plan',
+            'etoile_doree',
+            'is_premium',
+          ]);
+          const updateAttempt: Record<string, any> = { ...pharmaUpdate };
+          let pharmaErr: any = null;
+          for (let attempt = 0; attempt < 6; attempt++) {
+            const res = await sb
+              .from('pharmacies')
+              .update(updateAttempt)
+              .eq('id', targetPharmaId);
+            pharmaErr = res.error;
+            if (!pharmaErr) break;
+            const msg = String(pharmaErr.message || '');
+            const match =
+              msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]? of relation/i) ||
+              msg.match(/Could not find the ['"]?([a-zA-Z0-9_]+)['"]? column/i);
+            const missingCol = match?.[1];
+            if (missingCol && missingCol in updateAttempt && !protectedUpdateCols.has(missingCol)) {
+              delete updateAttempt[missingCol];
+              continue;
+            }
+            break;
           }
-          break;
-        }
 
-        if (pharmaErr) {
-          console.warn(
-            '[EFA] UPDATE pharmacies complet échoué, fallback essentiel:',
-            pharmaErr.message
-          );
-          const minPh = await sb
-            .from('pharmacies')
-            .update({
-              is_active: true,
-              plan: pharmaPlanValue,
-              subscription_status: isRegistrationOnly25k ? 'AFFICHAGE_SIMPLE' : 'ACTIVE',
-            })
-            .eq('id', targetPharmaId);
-          pharmaErr = minPh.error;
-        }
+          if (pharmaErr) {
+            console.warn(
+              '[EFA] UPDATE pharmacies complet échoué, fallback essentiel:',
+              pharmaErr.message
+            );
+            const minPh = await sb
+              .from('pharmacies')
+              .update({
+                is_active: true,
+                plan: pharmaPlanValue,
+                subscription_status: isRegistrationOnly25k ? 'AFFICHAGE_SIMPLE' : 'ACTIVE',
+              })
+              .eq('id', targetPharmaId);
+            pharmaErr = minPh.error;
+          }
 
-        if (pharmaErr) {
-          dbOk = false;
-          dbErrorMsg = dbErrorMsg
-            ? `${dbErrorMsg} | ${pharmaErr.message}`
-            : pharmaErr.message;
-          console.error('[EFA GARDE] Erreur UPDATE pharmacies:', pharmaErr);
+          if (pharmaErr) {
+            dbOk = false;
+            dbErrorMsg = dbErrorMsg
+              ? `${dbErrorMsg} | ${pharmaErr.message}`
+              : pharmaErr.message;
+            console.error('[EFA GARDE] Erreur UPDATE pharmacies:', pharmaErr);
+          }
         }
       }
+
+      void recordAuditEvent({
+        action: 'VALIDATE_PHARMACY',
+        target_id: targetPharmaId || demandeId,
+        target_type: 'subscription_payment',
+        old_value: { statut: abnRow?.statut || 'en_attente' },
+        new_value: {
+          statut: 'paye_valide',
+          plan: effectivePlan,
+          montant: effectiveMontant,
+          nom_pharmacie: targetNom,
+        },
+      });
     }
   } catch (err: any) {
     dbOk = false;
@@ -3956,8 +4306,20 @@ export async function validateSubscriptionPaymentAndGenerateCode(
 export async function rejectSubscriptionPayment(
   demandeId: string
 ): Promise<boolean> {
+  if (!isSuperAdminSessionActive()) {
+    void recordAuditEvent({
+      action: 'MASS_ASSIGNMENT_ATTEMPT',
+      actor_role: 'USER',
+      target_id: demandeId,
+      target_type: 'subscription_reject',
+      new_value: { attempted_action: 'rejectSubscriptionPayment' },
+    });
+    return false;
+  }
+
   const now = new Date().toISOString();
   const found = memoryDemandesAbonnement.find((d) => d.id === demandeId);
+  const oldStatut = found?.statut || 'en_attente';
   if (found) {
     found.statut = 'rejete';
   }
@@ -3979,6 +4341,13 @@ export async function rejectSubscriptionPayment(
           .eq('id', demandeId);
       }
     }
+    void recordAuditEvent({
+      action: 'REJECT_PHARMACY',
+      target_id: demandeId,
+      target_type: 'subscription_payment',
+      old_value: { statut: oldStatut, nom_pharmacie: found?.nom_pharmacie || null },
+      new_value: { statut: 'rejete' },
+    });
   } catch (err) {
     console.warn('[EFA] rejectSubscriptionPayment warning:', err);
   }
@@ -4966,7 +5335,7 @@ export function addMessage(
     }
   }
 
-  const trimmedTexte = (texteInput ?? '').trim();
+  const trimmedTexte = sanitizePlainText(texteInput ?? '');
   const safeTexte =
     trimmedTexte ||
     (mediaOptions?.type === 'image'
@@ -5699,9 +6068,13 @@ export async function cleanExpiredMessages(): Promise<number> {
 export async function uploadMediaToSupabase(
   fileOrBlob: Blob | File,
   folder: 'audio' | 'images',
-  filename?: string
+  _callerFilename?: string
 ): Promise<string> {
-  const validation = validateUploadedFile(fileOrBlob, 5 * 1024 * 1024);
+  const isImage = folder === 'images' || fileOrBlob.type.startsWith('image/');
+  const validation = isImage
+    ? await validateImageMagicBytes(fileOrBlob)
+    : validateUploadedFile(fileOrBlob, 5 * 1024 * 1024);
+
   if (!validation.isValid) {
     throw new Error(
       validation.error ||
@@ -5710,21 +6083,19 @@ export async function uploadMediaToSupabase(
   }
 
   const sb = getSupabaseClient();
-  const isImage = folder === 'images' || fileOrBlob.type.startsWith('image/');
   const rawType = (fileOrBlob.type || '').toLowerCase();
   const ext = isImage
-    ? rawType === 'image/png'
+    ? validation.detectedType === 'png' || rawType === 'image/png'
       ? 'png'
-      : rawType === 'image/jpeg' || rawType === 'image/jpg'
+      : validation.detectedType === 'jpeg' || rawType === 'image/jpeg' || rawType === 'image/jpg'
       ? 'jpg'
-      : rawType === 'image/heic' || rawType === 'image/heif'
+      : validation.detectedType === 'heic' || rawType === 'image/heic' || rawType === 'image/heif'
       ? 'heic'
       : 'webp'
     : 'webm';
-  const name =
-    filename ||
-    `${folder}-${Date.now()}-${Math.random().toString(36).substring(2, 7)}.${ext}`;
-  const filePath = `${folder}/${name}`;
+  // Toujours renommer le fichier avec un UUID aléatoire (jamais le nom original du client)
+  const uuidName = `${generateUuid()}.${ext}`;
+  const filePath = `${folder}/${uuidName}`;
   const mimeType = isImage
     ? rawType || 'image/webp'
     : fileOrBlob.type || 'audio/webm';
@@ -6147,15 +6518,15 @@ export async function createPublicite(payload: {
     }
     const normPos = normalizePubPosition(payload.position) || 'espace_pub';
     const insertRow = {
-      titre: payload.titre.trim(),
-      entreprise: payload.entreprise.trim(),
+      titre: sanitizePlainText(payload.titre),
+      entreprise: sanitizePlainText(payload.entreprise),
       image_url: payload.image_url.trim(),
       lien: payload.lien.trim(),
       date_debut: payload.date_debut.slice(0, 10),
       date_fin: payload.date_fin.slice(0, 10),
       actif: Boolean(payload.actif),
       position: normPos,
-      note_tarif: (payload.note_tarif || '').trim(),
+      note_tarif: sanitizePlainText(payload.note_tarif || ''),
     };
     const { data, error } = await sb
       .from('publicites')
@@ -6197,9 +6568,9 @@ export async function updatePublicite(
       return { ok: false, error: 'Client Supabase indisponible.' };
     }
     const cleanPatch: Record<string, any> = {};
-    if (patch.titre !== undefined) cleanPatch.titre = patch.titre.trim();
+    if (patch.titre !== undefined) cleanPatch.titre = sanitizePlainText(patch.titre);
     if (patch.entreprise !== undefined)
-      cleanPatch.entreprise = patch.entreprise.trim();
+      cleanPatch.entreprise = sanitizePlainText(patch.entreprise);
     if (patch.image_url !== undefined)
       cleanPatch.image_url = patch.image_url.trim();
     if (patch.lien !== undefined) cleanPatch.lien = patch.lien.trim();
@@ -6211,7 +6582,7 @@ export async function updatePublicite(
     if (patch.position !== undefined)
       cleanPatch.position = normalizePubPosition(patch.position) || 'espace_pub';
     if (patch.note_tarif !== undefined)
-      cleanPatch.note_tarif = patch.note_tarif.trim();
+      cleanPatch.note_tarif = sanitizePlainText(patch.note_tarif);
 
     const { data, error } = await sb
       .from('publicites')

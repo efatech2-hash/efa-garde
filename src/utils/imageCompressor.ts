@@ -5,6 +5,8 @@
  * - Compresse côté client à max 1200px de largeur, qualité 0.75, cible ~1.5 Mo max
  */
 
+import { validateImageMagicBytes } from './security';
+
 export const MAX_FILE_SIZE_LIMIT = 5 * 1024 * 1024; // 5 Mo (5242880 bytes) max avant compression
 export const MAX_COMPRESSED_SIZE = Math.round(1.5 * 1024 * 1024); // ~1.5 Mo cible max après compression
 export const MAX_IMAGE_WIDTH = 1200; // 1200px largeur max
@@ -59,7 +61,7 @@ export function validateChatImageSelection(file: File): void {
 
 /**
  * Valide et compresse une image côté client avant upload.
- * Refuse vidéos et fichiers > 5 Mo.
+ * Refuse vidéos, faux fichiers (magic bytes) et fichiers > 5 Mo.
  * Compresse à max 1200px de large, qualité 0.75, cible <= 1.5 Mo.
  */
 export async function compressChatImage(
@@ -74,6 +76,11 @@ export async function compressChatImage(
   } = options;
 
   validateChatImageSelection(file);
+
+  const magicCheck = await validateImageMagicBytes(file);
+  if (!magicCheck.isValid) {
+    throw new Error(magicCheck.error || 'Signature binaire image invalide.');
+  }
 
   const mime = (file.type || '').toLowerCase();
   const isHeic =

@@ -4,7 +4,9 @@ import path from 'path';
 import {defineConfig, loadEnv} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 import admin2faHandler from './api/admin/2fa';
+import adminAuditHandler from './api/admin/audit';
 import adminLoginHandler from './api/admin/login';
+import adminPharmaciesHandler from './api/admin/pharmacies';
 
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, process.cwd(), '');
@@ -179,12 +181,42 @@ export default defineConfig(({mode}) => {
             return res;
           };
 
+          server.middlewares.use((_req: any, res: any, next: () => void) => {
+            res.setHeader(
+              'Strict-Transport-Security',
+              'max-age=63072000; includeSubDomains; preload'
+            );
+            res.setHeader('X-Frame-Options', 'DENY');
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader(
+              'Referrer-Policy',
+              'strict-origin-when-cross-origin'
+            );
+            res.setHeader(
+              'Permissions-Policy',
+              'camera=(), microphone=(), geolocation=(self)'
+            );
+            res.setHeader(
+              'Content-Security-Policy',
+              "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' https: wss: data: blob:; worker-src 'self' blob:; frame-ancestors 'none';"
+            );
+            next();
+          });
+
           server.middlewares.use('/api/admin/login', async (req: any, res: any) => {
             await adminLoginHandler(req, wrapRes(res));
           });
 
           server.middlewares.use('/api/admin/2fa', async (req: any, res: any) => {
             await admin2faHandler(req, wrapRes(res));
+          });
+
+          server.middlewares.use('/api/admin/audit', async (req: any, res: any) => {
+            await adminAuditHandler(req, wrapRes(res));
+          });
+
+          server.middlewares.use('/api/admin/pharmacies', async (req: any, res: any) => {
+            await adminPharmaciesHandler(req, wrapRes(res));
           });
         },
       },

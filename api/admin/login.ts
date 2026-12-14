@@ -398,6 +398,30 @@ async function resetAttempts(email: string, ip: string): Promise<void> {
   });
 }
 
+async function recordLoginAudit(params: {
+  action: 'LOGIN' | 'LOGIN_FAILED';
+  email: string;
+  ip: string;
+  serverProof: string;
+  details?: Record<string, any>;
+}): Promise<void> {
+  await callSupabaseRpc('log_audit_event', {
+    p_actor_id: 'super_admin',
+    p_actor_role: 'SUPER_ADMIN',
+    p_actor_email: params.email,
+    p_action: params.action,
+    p_target_id: 'super_admin_session',
+    p_target_type: 'auth',
+    p_old_value: null,
+    p_new_value: {
+      ip: params.ip,
+      ...(params.details || {}),
+    },
+    p_ip_address: params.ip,
+    p_server_proof: params.serverProof,
+  }).catch(() => {});
+}
+
 async function getTwoFactorStatus(email: string): Promise<{ two_factor_enabled: boolean }> {
   const rpc = await callSupabaseRpc('get_super_admin_2fa_status', {
     p_email: email,
@@ -636,6 +660,13 @@ export default async function handler(req: any, res: any) {
 
       if (!verified) {
         const failedState = await recordFailedAttempt(reqEmail, clientIp);
+        void recordLoginAudit({
+          action: 'LOGIN_FAILED',
+          email: reqEmail,
+          ip: clientIp,
+          serverProof,
+          details: { step: useBackupCode ? '2fa_backup_code' : '2fa_totp', locked: failedState.locked },
+        });
         if (failedState.locked) {
           res.setHeader('Retry-After', String(failedState.retryAfterSeconds));
           return res.status(429).json({
@@ -660,6 +691,13 @@ export default async function handler(req: any, res: any) {
       }
 
       await resetAttempts(reqEmail, clientIp);
+      void recordLoginAudit({
+        action: 'LOGIN',
+        email: reqEmail,
+        ip: clientIp,
+        serverProof,
+        details: { two_factor_verified: true, used_backup_code: usedBackupCode },
+      });
 
       const nowSec = Math.floor(Date.now() / 1000);
       const tokenPayload = {
@@ -699,8 +737,16 @@ export default async function handler(req: any, res: any) {
     }
 
     // 1. Vérifier AVANT toute vérification de mot de passe si l'email OU l'IP est bloqué
+    const serverProof = deriveServerProof(expectedPassword);
     const lockState = await checkLockout(reqEmail, clientIp);
     if (lockState.locked) {
+      void recordLoginAudit({
+        action: 'LOGIN_FAILED',
+        email: reqEmail,
+        ip: clientIp,
+        serverProof,
+        details: { reason: 'rate_limit_locked', remainingMinutes: lockState.remainingMinutes },
+      });
       res.setHeader('Retry-After', String(lockState.retryAfterSeconds));
       return res.status(429).json({
         success: false,
@@ -717,6 +763,13 @@ export default async function handler(req: any, res: any) {
 
     if (!isEmailValid || !isPasswordValid) {
       const failedState = await recordFailedAttempt(reqEmail, clientIp);
+      void recordLoginAudit({
+        action: 'LOGIN_FAILED',
+        email: reqEmail,
+        ip: clientIp,
+        serverProof,
+        details: { step: 'password', locked: failedState.locked },
+      });
       if (failedState.locked) {
         res.setHeader('Retry-After', String(failedState.retryAfterSeconds));
         return res.status(429).json({
@@ -765,6 +818,14 @@ export default async function handler(req: any, res: any) {
     }
 
     // 4. Si 2FA désactivée -> connexion directe comme avant
+    void recordLoginAudit({
+      action: 'LOGIN',
+      email: reqEmail,
+      ip: clientIp,
+      serverProof,
+      details: { two_factor_verified: false },
+    });
+
     const nowSec = Math.floor(Date.now() / 1000);
     const tokenPayload = {
       sub: 'super_admin',

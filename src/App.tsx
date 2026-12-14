@@ -16,6 +16,7 @@ import {
 } from './services/store';
 import { getSession, clearSession, setSession } from './lib/auth';
 import { isSuperAdminSessionActive } from './lib/adminAuth';
+import { getSafeNextRouteFromLocation } from './utils/security';
 import { Map } from './pages/Map';
 import { DashboardPharma } from './pages/DashboardPharma';
 import { PharmacienLoginPage } from './pages/PharmacienLoginPage';
@@ -504,7 +505,8 @@ export default function App() {
     setLocalSession(s);
     setActivePharmaId(pharmaId);
     setShowWelcomeModal(false);
-    navigateTo('/pharma/dashboard');
+    const safeNext = getSafeNextRouteFromLocation('/map');
+    navigateTo(safeNext || '/pharma/dashboard');
   };
 
   const appOpenedLoggedRef = useRef(false);
@@ -716,7 +718,8 @@ export default function App() {
         onSuccess={() => {
           const s = getSession();
           setLocalSession(s);
-          navigateTo('/client');
+          const safeNext = getSafeNextRouteFromLocation('/map');
+          navigateTo(safeNext || '/client');
         }}
         onBackToRoles={() => {
           setShowWelcomeModal(true);

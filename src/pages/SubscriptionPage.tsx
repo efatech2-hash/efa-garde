@@ -3,7 +3,6 @@ import { Pharmacie, Abonnement } from '../types';
 import {
   fetchAbonnements,
   isPharmacyChatSubscriptionActive,
-  updatePharmacyPlan,
 } from '../services/store';
 import { SubscriptionCountdown } from '../components/SubscriptionCountdown';
 import {
@@ -386,16 +385,14 @@ export const SubscriptionPage: React.FC<SubscriptionPageProps> = ({
 
           <div className="pt-2 space-y-2">
             {currentPharma && currentPlan !== 'free' && (
-              <button
-                type="button"
-                onClick={() => {
-                  updatePharmacyPlan(currentPharma.id, 'free');
-                  onRefresh();
-                }}
-                className="w-full py-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold border border-slate-700 transition-colors cursor-pointer"
+              <a
+                href={getWhatsAppUrl('Rétrograder au Plan Gratuit')}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold border border-slate-700 transition-colors cursor-pointer flex items-center justify-center"
               >
-                Rétrograder au Plan Gratuit
-              </button>
+                Demander le retour au Plan Gratuit
+              </a>
             )}
             <a
               href={getWhatsAppUrl('Gratuit 0')}

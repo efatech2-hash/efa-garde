@@ -48,7 +48,13 @@ import {
   uploadMediaToSupabase,
   setPharmacySubscriptionStatusSuperAdmin,
   isPharmacyChatSubscriptionActive,
+  mutatePharmacyViaAdminApi,
 } from '../services/store';
+import {
+  fetchAuditLogs,
+  AuditLogEntry,
+} from '../services/auditService';
+import { getSafeNextRouteFromLocation } from '../utils/security';
 import {
   parseAndValidateAdminJwtStructure,
   verifyAdminTokenWithServer,
@@ -99,6 +105,7 @@ import {
   Printer,
   QrCode,
   Lock,
+  History,
 } from 'lucide-react';
 
 const SUPER_ADMIN_TOKEN_KEY = 'super_admin_token';
@@ -195,8 +202,18 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const [copiedManualSecret, setCopiedManualSecret] = useState(false);
   const [copiedBackupCodes, setCopiedBackupCodes] = useState(false);
 
-  // Navigation Onglets Super Admin ('souscriptions' | 'abonnements' | 'pharmacies' | 'messages' | 'signalements' | 'publicites' | 'parametres')
-  const [activeTab, setActiveTab] = useState<'souscriptions' | 'abonnements' | 'pharmacies' | 'messages' | 'signalements' | 'publicites' | 'parametres'>('pharmacies');
+  // Navigation Onglets Super Admin ('souscriptions' | 'abonnements' | 'pharmacies' | 'messages' | 'signalements' | 'publicites' | 'parametres' | 'audit')
+  const [activeTab, setActiveTab] = useState<'souscriptions' | 'abonnements' | 'pharmacies' | 'messages' | 'signalements' | 'publicites' | 'parametres' | 'audit'>('pharmacies');
+
+  // Logs d'audit immuables (Lecture seule)
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditActionFilter, setAuditActionFilter] = useState<string>('ALL');
+  const [auditEmailFilter, setAuditEmailFilter] = useState<string>('');
+  const [auditSearchFilter, setAuditSearchFilter] = useState<string>('');
+  const [auditFromDate, setAuditFromDate] = useState<string>('');
+  const [auditToDate, setAuditToDate] = useState<string>('');
 
   // Messagerie Super Admin <-> Pharmacies
   const [selectedChatPharma, setSelectedChatPharma] = useState<Pharmacie | null>(null);
@@ -442,11 +459,52 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     }
   };
 
+  const refreshAuditLogs = async (overrides?: {
+    action?: string;
+    actorEmail?: string;
+    search?: string;
+    from?: string;
+    to?: string;
+  }) => {
+    setAuditLoading(true);
+    setAuditError(null);
+    try {
+      const actionVal = overrides?.action ?? auditActionFilter;
+      const emailVal = overrides?.actorEmail ?? auditEmailFilter;
+      const searchVal = overrides?.search ?? auditSearchFilter;
+      const fromVal = overrides?.from ?? auditFromDate;
+      const toVal = overrides?.to ?? auditToDate;
+      const res = await fetchAuditLogs({
+        action: actionVal !== 'ALL' ? actionVal : undefined,
+        actor_email: emailVal.trim() || undefined,
+        search: searchVal.trim() || undefined,
+        from: fromVal ? `${fromVal}T00:00:00.000Z` : undefined,
+        to: toVal ? `${toVal}T23:59:59.999Z` : undefined,
+        limit: 150,
+      });
+      if (!res.ok) {
+        setAuditError(res.error || "Impossible de charger les logs d'audit.");
+      } else {
+        setAuditLogs(res.logs);
+      }
+    } catch {
+      setAuditError("Erreur réseau lors du chargement des logs d'audit.");
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (isAuthenticated) {
       fetchTwoFactorStatus();
     }
   }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (isAuthenticated && activeTab === 'audit') {
+      refreshAuditLogs();
+    }
+  }, [isAuthenticated, activeTab]);
 
   const handleStartTwoFactorSetup = async () => {
     const token = localStorage.getItem(SUPER_ADMIN_TOKEN_KEY);
@@ -621,7 +679,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         refreshPubs();
         setIsAuthenticated(true);
         showToast('Connexion Super Admin réussie');
-        window.location.hash = '/efa-admin';
+        window.location.hash = getSafeNextRouteFromLocation('/map') || '/efa-admin';
         return;
       }
 
@@ -697,7 +755,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             ? 'Connexion réussie avec un code de secours (usage unique)'
             : 'Connexion Super Admin réussie'
         );
-        window.location.hash = '/efa-admin';
+        window.location.hash = getSafeNextRouteFromLocation('/map') || '/efa-admin';
         return;
       }
 
@@ -1028,17 +1086,20 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       updated_at: nowIso,
     };
 
+    const dbPatch = {
+      ...updates,
+      badge: null,
+      subscription_end_at: null,
+    };
+
+    const rpcOk = await mutatePharmacyViaAdminApi(p.id, dbPatch, 'CHANGE_PLAN');
+
     try {
       const client = getSupabaseClient();
       if (client) {
-        await client
-          .from('pharmacies')
-          .update({
-            ...updates,
-            badge: null,
-            subscription_end_at: null,
-          })
-          .eq('id', p.id);
+        if (!rpcOk) {
+          await client.from('pharmacies').update(dbPatch).eq('id', p.id);
+        }
         const abnResetRes = await client
           .from('abonnements')
           .update({ statut: 'remplace', expire_le: nowIso, updated_at: nowIso })
@@ -1056,7 +1117,9 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       console.warn('Supabase update warning:', err);
     }
 
-    updatePharmacySuperAdmin(p.id, updates);
+    if (!rpcOk) {
+      updatePharmacySuperAdmin(p.id, updates);
+    }
     await Promise.all([fetchPharmacies(), refreshDemandes()]);
     setPharmacies(loadPharmacies());
     showToast(`✅ Enregistrement (25.000F) validé pour "${p.nom}" en mode AFFICHAGE SIMPLE (badge gris).`);
@@ -1066,18 +1129,22 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const handleDeactivate = async (p: Pharmacie) => {
     const updates: Partial<Pharmacie> = {
       is_active: false,
+      updated_at: new Date().toISOString(),
     };
 
-    try {
-      const client = getSupabaseClient();
-      if (client) {
-        await client.from('pharmacies').update(updates).eq('id', p.id);
+    const rpcOk = await mutatePharmacyViaAdminApi(p.id, updates, 'UPDATE_PHARMACY');
+    if (!rpcOk) {
+      try {
+        const client = getSupabaseClient();
+        if (client) {
+          await client.from('pharmacies').update(updates).eq('id', p.id);
+        }
+      } catch (err) {
+        console.warn('Supabase update warning:', err);
       }
-    } catch (err) {
-      console.warn('Supabase update warning:', err);
+      updatePharmacySuperAdmin(p.id, updates);
     }
 
-    updatePharmacySuperAdmin(p.id, updates);
     await fetchPharmacies();
     setPharmacies(loadPharmacies());
     showToast(`⛔ "${p.nom}" désactivée.`);
@@ -1087,18 +1154,22 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const handleReactivate = async (p: Pharmacie) => {
     const updates: Partial<Pharmacie> = {
       is_active: true,
+      updated_at: new Date().toISOString(),
     };
 
-    try {
-      const client = getSupabaseClient();
-      if (client) {
-        await client.from('pharmacies').update(updates).eq('id', p.id);
+    const rpcOk = await mutatePharmacyViaAdminApi(p.id, updates, 'UPDATE_PHARMACY');
+    if (!rpcOk) {
+      try {
+        const client = getSupabaseClient();
+        if (client) {
+          await client.from('pharmacies').update(updates).eq('id', p.id);
+        }
+      } catch (err) {
+        console.warn('Supabase update warning:', err);
       }
-    } catch (err) {
-      console.warn('Supabase update warning:', err);
+      updatePharmacySuperAdmin(p.id, updates);
     }
 
-    updatePharmacySuperAdmin(p.id, updates);
     await fetchPharmacies();
     setPharmacies(loadPharmacies());
     showToast(`✅ "${p.nom}" réactivée.`);
@@ -1117,28 +1188,32 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       subscription_end_at: newEnd.toISOString(),
       subscription_end: newEnd.toISOString(),
       subscription_days_left: daysLeft,
+      updated_at: new Date().toISOString(),
     };
 
-    try {
-      const client = getSupabaseClient();
-      if (client) {
-        const { error } = await client.from('pharmacies').update(updates).eq('id', p.id);
-        if (error) {
-          await client
-            .from('pharmacies')
-            .update({
-              is_active: true,
-              subscription_status: 'ACTIVE',
-              subscription_end_at: newEnd.toISOString(),
-            })
-            .eq('id', p.id);
+    const rpcOk = await mutatePharmacyViaAdminApi(p.id, updates, 'CHANGE_PLAN');
+    if (!rpcOk) {
+      try {
+        const client = getSupabaseClient();
+        if (client) {
+          const { error } = await client.from('pharmacies').update(updates).eq('id', p.id);
+          if (error) {
+            await client
+              .from('pharmacies')
+              .update({
+                is_active: true,
+                subscription_status: 'ACTIVE',
+                subscription_end_at: newEnd.toISOString(),
+              })
+              .eq('id', p.id);
+          }
         }
+      } catch (err) {
+        console.warn('Supabase update warning:', err);
       }
-    } catch (err) {
-      console.warn('Supabase update warning:', err);
+      updatePharmacySuperAdmin(p.id, updates);
     }
 
-    updatePharmacySuperAdmin(p.id, updates);
     await fetchPharmacies();
     setPharmacies(loadPharmacies());
     showToast(`⏳ Abonnement prolongé de 30 jours pour "${p.nom}" (Fin : ${newEnd.toLocaleDateString('fr-FR')}).`);
@@ -1621,6 +1696,19 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                 2FA ON
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('audit')}
+            className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-black transition-all flex items-center gap-2 cursor-pointer ${
+              activeTab === 'audit'
+                ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-500/20'
+                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+            }`}
+          >
+            <History className="w-4 h-4" />
+            <span>Audit Logs</span>
           </button>
         </div>
 
@@ -3146,6 +3234,275 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                   </button>
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* CONTENU ONGLET 7 : AUDIT LOGS IMMUABLES (LECTURE SEULE) */}
+        {activeTab === 'audit' && (
+          <div className="space-y-5 animate-in fade-in">
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center shrink-0">
+                    <History className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-lg font-black text-white">
+                        Journal d'audit immuable (Lecture seule)
+                      </h2>
+                      <span className="px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 text-[10px] font-mono font-bold uppercase">
+                        Append-Only
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Traçabilité complète des connexions, validations, changements de plan, 2FA et tentatives de Mass Assignment. Aucune suppression ni modification possible.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => refreshAuditLogs()}
+                  disabled={auditLoading}
+                  className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-2 border border-slate-700 cursor-pointer disabled:opacity-60 self-start sm:self-auto shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${auditLoading ? 'animate-spin' : ''}`} />
+                  <span>{auditLoading ? 'Chargement...' : 'Actualiser'}</span>
+                </button>
+              </div>
+
+              {/* Filtres */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  refreshAuditLogs();
+                }}
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3"
+              >
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Type d'action
+                  </label>
+                  <select
+                    value={auditActionFilter}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setAuditActionFilter(next);
+                      refreshAuditLogs({ action: next });
+                    }}
+                    className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-indigo-400"
+                  >
+                    <option value="ALL">Toutes les actions</option>
+                    <option value="LOGIN">LOGIN</option>
+                    <option value="LOGIN_FAILED">LOGIN_FAILED</option>
+                    <option value="VALIDATE_PHARMACY">VALIDATE_PHARMACY</option>
+                    <option value="REJECT_PHARMACY">REJECT_PHARMACY</option>
+                    <option value="CHANGE_PLAN">CHANGE_PLAN</option>
+                    <option value="UPDATE_PHARMACY">UPDATE_PHARMACY</option>
+                    <option value="DELETE_PHARMACY">DELETE_PHARMACY</option>
+                    <option value="MASS_ASSIGNMENT_ATTEMPT">MASS_ASSIGNMENT_ATTEMPT</option>
+                    <option value="TOGGLE_2FA">TOGGLE_2FA</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Email acteur
+                  </label>
+                  <input
+                    type="text"
+                    value={auditEmailFilter}
+                    onChange={(e) => setAuditEmailFilter(e.target.value)}
+                    placeholder="admin@..."
+                    className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Date début
+                  </label>
+                  <input
+                    type="date"
+                    value={auditFromDate}
+                    onChange={(e) => setAuditFromDate(e.target.value)}
+                    className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Date fin
+                  </label>
+                  <input
+                    type="date"
+                    value={auditToDate}
+                    onChange={(e) => setAuditToDate(e.target.value)}
+                    className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Recherche
+                  </label>
+                  <input
+                    type="text"
+                    value={auditSearchFilter}
+                    onChange={(e) => setAuditSearchFilter(e.target.value)}
+                    placeholder="ID cible, IP, champ..."
+                    className="w-full h-10 bg-slate-950 text-white px-3 rounded-xl border border-slate-700 text-xs focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
+
+                <div className="flex items-end gap-2">
+                  <button
+                    type="submit"
+                    className="flex-1 h-10 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black cursor-pointer flex items-center justify-center gap-1.5"
+                  >
+                    <Filter className="w-3.5 h-3.5" />
+                    <span>Filtrer</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuditActionFilter('ALL');
+                      setAuditEmailFilter('');
+                      setAuditSearchFilter('');
+                      setAuditFromDate('');
+                      setAuditToDate('');
+                      refreshAuditLogs({
+                        action: 'ALL',
+                        actorEmail: '',
+                        search: '',
+                        from: '',
+                        to: '',
+                      });
+                    }}
+                    className="h-10 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                </div>
+              </form>
+
+              {auditError && (
+                <div className="p-3.5 rounded-xl bg-red-950/80 border border-red-500/60 text-red-200 text-xs font-semibold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                  <span>{auditError}</span>
+                </div>
+              )}
+
+              {/* Table Lecture Seule */}
+              <div className="overflow-x-auto rounded-2xl border border-slate-800 bg-slate-950/60">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-900/90 border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
+                      <th className="py-3 px-4 font-bold">Date / Heure</th>
+                      <th className="py-3 px-4 font-bold">Acteur</th>
+                      <th className="py-3 px-4 font-bold">Action</th>
+                      <th className="py-3 px-4 font-bold">Cible</th>
+                      <th className="py-3 px-4 font-bold">Adresse IP</th>
+                      <th className="py-3 px-4 font-bold">Détails (Avant → Après)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80">
+                    {auditLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-10 text-center text-slate-500 text-xs">
+                          {auditLoading
+                            ? "Chargement des événements d'audit..."
+                            : "Aucun événement d'audit correspondant aux filtres."}
+                        </td>
+                      </tr>
+                    ) : (
+                      auditLogs.map((log) => {
+                        const badgeClass =
+                          log.action === 'MASS_ASSIGNMENT_ATTEMPT' ||
+                          log.action === 'LOGIN_FAILED' ||
+                          log.action === 'DELETE_PHARMACY'
+                            ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                            : log.action === 'VALIDATE_PHARMACY' || log.action === 'LOGIN'
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                            : log.action === 'CHANGE_PLAN'
+                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                            : log.action === 'TOGGLE_2FA'
+                            ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+                            : 'bg-sky-500/20 text-sky-300 border-sky-500/40';
+
+                        return (
+                          <tr key={log.id} className="hover:bg-slate-900/50 transition-colors align-top">
+                            <td className="py-3 px-4 font-mono text-[11px] text-slate-300 whitespace-nowrap">
+                              {new Date(log.created_at).toLocaleString('fr-FR')}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="flex flex-col gap-0.5">
+                                <span className="inline-flex w-fit px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 text-[10px] font-mono font-bold">
+                                  {log.actor_role || 'USER'}
+                                </span>
+                                <span className="font-mono text-[11px] text-slate-300 break-all">
+                                  {log.actor_email || log.actor_id || 'anonyme'}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <span className={`inline-flex px-2.5 py-1 rounded-full text-[10px] font-mono font-bold border ${badgeClass}`}>
+                                {log.action}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="flex flex-col gap-0.5">
+                                <span className="text-[11px] font-semibold text-slate-300">
+                                  {log.target_type || '—'}
+                                </span>
+                                {log.target_id && (
+                                  <span className="font-mono text-[10px] text-slate-500 break-all">
+                                    {log.target_id}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                              {log.ip_address || '—'}
+                            </td>
+                            <td className="py-3 px-4 max-w-sm">
+                              {!log.old_value && !log.new_value ? (
+                                <span className="text-slate-500">—</span>
+                              ) : (
+                                <details className="text-[11px] font-mono">
+                                  <summary className="cursor-pointer text-indigo-300 hover:text-indigo-200 select-none font-bold">
+                                    Voir JSON
+                                  </summary>
+                                  <div className="mt-1.5 space-y-1.5 bg-slate-900 border border-slate-800 rounded-xl p-2 overflow-x-auto">
+                                    {log.old_value && (
+                                      <div>
+                                        <span className="text-rose-400 font-bold block">Avant :</span>
+                                        <pre className="text-[10px] text-slate-300 whitespace-pre-wrap break-all">
+                                          {JSON.stringify(log.old_value, null, 2)}
+                                        </pre>
+                                      </div>
+                                    )}
+                                    {log.new_value && (
+                                      <div>
+                                        <span className="text-emerald-400 font-bold block">Après :</span>
+                                        <pre className="text-[10px] text-slate-300 whitespace-pre-wrap break-all">
+                                          {JSON.stringify(log.new_value, null, 2)}
+                                        </pre>
+                                      </div>
+                                    )}
+                                  </div>
+                                </details>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}

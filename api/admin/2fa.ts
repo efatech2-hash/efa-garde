@@ -715,6 +715,19 @@ export default async function handler(req: any, res: any) {
         serverProof
       );
 
+      void callSupabaseRpc('log_audit_event', {
+        p_actor_id: 'super_admin',
+        p_actor_role: 'SUPER_ADMIN',
+        p_actor_email: expectedEmail,
+        p_action: 'TOGGLE_2FA',
+        p_target_id: 'super_admin_2fa',
+        p_target_type: 'security',
+        p_old_value: { two_factor_enabled: false },
+        p_new_value: { two_factor_enabled: true },
+        p_ip_address: clientIp,
+        p_server_proof: serverProof,
+      }).catch(() => {});
+
       return res.status(200).json({
         success: true,
         twoFactorEnabled: true,
@@ -794,6 +807,19 @@ export default async function handler(req: any, res: any) {
 
       await resetAttempts(expectedEmail, clientIp);
       await disableTwoFactor(expectedEmail, serverProof);
+
+      void callSupabaseRpc('log_audit_event', {
+        p_actor_id: 'super_admin',
+        p_actor_role: 'SUPER_ADMIN',
+        p_actor_email: expectedEmail,
+        p_action: 'TOGGLE_2FA',
+        p_target_id: 'super_admin_2fa',
+        p_target_type: 'security',
+        p_old_value: { two_factor_enabled: true },
+        p_new_value: { two_factor_enabled: false },
+        p_ip_address: clientIp,
+        p_server_proof: serverProof,
+      }).catch(() => {});
 
       return res.status(200).json({
         success: true,
