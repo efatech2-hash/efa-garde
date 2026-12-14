@@ -430,11 +430,43 @@ export function isPharmacyChatSubscriptionActive(
   if (p.is_active === false) return false;
   if (isSubscriptionExpired(p)) return false;
 
+  const planStr = String(p.plan || '').toLowerCase();
+  const subPlanStr = String(p.subscription_plan || '').toLowerCase();
   const subStatus = String(p.subscription_status || '').trim().toUpperCase();
+
+  if (
+    subStatus === 'AFFICHAGE_SIMPLE' ||
+    subStatus === 'EXPIRED' ||
+    subStatus === 'INACTIVE'
+  ) {
+    return false;
+  }
+
+  const is25kOnlyPlan =
+    planStr === 'register' ||
+    planStr === 'free' ||
+    planStr.includes('enregistrement') ||
+    planStr.includes('25k');
+
+  if (
+    subStatus === 'ACTIVE' &&
+    is25kOnlyPlan &&
+    !p.etoile_doree &&
+    !p.is_premium &&
+    subPlanStr !== 'premium' &&
+    subPlanStr !== 'basic'
+  ) {
+    return false;
+  }
+
   const isAllowedActiveStatus =
     subStatus === 'ACTIVE' ||
     isExplicitStarStatus(subStatus) ||
-    isExplicitStandardStatus(subStatus);
+    isExplicitStandardStatus(subStatus) ||
+    Boolean(p.etoile_doree) ||
+    Boolean(p.is_premium) ||
+    subPlanStr === 'premium' ||
+    subPlanStr === 'basic';
 
   if (!isAllowedActiveStatus) {
     return false;
@@ -444,14 +476,18 @@ export function isPharmacyChatSubscriptionActive(
 }
 
 /**
- * Règle Chat Client :
- * - La pharmacie doit être active (`is_active !== false`) et avoir un abonnement Star ou Standard valide (non expiré).
+ * Règle Officielle Chat Client :
+ * - La pharmacie doit être active (`is_active !== false`)
+ * - La pharmacie doit être ACTUELLEMENT DE GARDE (`is_garde === true`)
+ * - Elle doit avoir un abonnement Star ou Standard valide (non expiré, jamais 25.000F / gratuit).
  */
 export function canPharmacyUseChat(
   p: Partial<Pharmacie> | null | undefined
 ): boolean {
   if (!p) return false;
   if (p.is_active === false) return false;
+  const isGarde = Boolean(p.is_garde ?? p.is_online);
+  if (!isGarde) return false;
 
   return isPharmacyChatSubscriptionActive(p);
 }
@@ -645,6 +681,11 @@ function applyAbonnementsToPharmacies(
     const expMs = new Date(a.expire_le).getTime();
     return Number.isFinite(expMs) && expMs <= nowMs;
   };
+  const getAbnTimeMs = (a: DemandeAbonnement) => {
+    const raw = a.validated_at || a.created_at || a.expire_le;
+    const ms = raw ? new Date(raw).getTime() : 0;
+    return Number.isFinite(ms) ? ms : 0;
+  };
 
   const validAbns = abns.filter((a) => isPaidStatut(a.statut) && !isExpiredRow(a));
   const expiredAbns = abns.filter((a) => isPaidStatut(a.statut) && isExpiredRow(a));
@@ -653,14 +694,17 @@ function applyAbonnementsToPharmacies(
     const currentStatus = normalizeSubscriptionStatus(p.subscription_status);
     const cleanName = (p.nom || '').trim().toLowerCase();
     const matchesTarget = (a: DemandeAbonnement) => {
-      const abnPharmaId = a.pharmacy_id || a.pharmacie_id;
-      if (abnPharmaId && p.id && abnPharmaId === p.id) return true;
+      const abnPharmaId = (a.pharmacy_id || a.pharmacie_id || '').trim();
+      if (abnPharmaId) {
+        return Boolean(p.id && abnPharmaId === p.id);
+      }
       const abnNom = (a.nom_pharmacie || '').trim().toLowerCase();
-      if (abnNom && cleanName && abnNom === cleanName) return true;
-      return false;
+      return Boolean(abnNom && cleanName && abnNom === cleanName);
     };
 
-    const matches = validAbns.filter(matchesTarget);
+    const matches = validAbns
+      .filter(matchesTarget)
+      .sort((a, b) => getAbnTimeMs(b) - getAbnTimeMs(a));
 
     if (matches.length === 0) {
       const hasOnlyExpiredAbn = expiredAbns.some(matchesTarget);
@@ -683,6 +727,28 @@ function applyAbonnementsToPharmacies(
       };
     }
 
+    // Si la ligne `pharmacies` est plus récente que la dernière ligne `abonnements`, respecter le plan DB actuel de `pharmacies`
+    const latestMatch = matches[0];
+    const pharmaUpdatedMs = p.updated_at ? new Date(p.updated_at).getTime() : 0;
+    const latestAbnMs = getAbnTimeMs(latestMatch);
+    const pharmaRawEnd = p.subscription_end_at || p.subscription_end || p.subscription_end_date;
+    const pharmaEndMs = pharmaRawEnd ? new Date(pharmaRawEnd as string).getTime() : NaN;
+    const hasFuturePharmaEnd = Number.isFinite(pharmaEndMs) && pharmaEndMs > nowMs;
+    if (
+      Number.isFinite(pharmaUpdatedMs) &&
+      pharmaUpdatedMs > latestAbnMs + 2000 &&
+      (currentStatus === 'AFFICHAGE_SIMPLE' ||
+        (hasFuturePharmaEnd &&
+          (currentStatus === 'ACTIVE' ||
+            isExplicitStarStatus(currentStatus) ||
+            isExplicitStandardStatus(currentStatus))))
+    ) {
+      return {
+        ...p,
+        subscription_status: currentStatus,
+      };
+    }
+
     const starMatch = matches.find((a) => isStarPlanName(a.plan));
     if (starMatch) {
       const lowerStarPlan = (starMatch.plan || '').toLowerCase();
@@ -695,12 +761,15 @@ function applyAbonnementsToPharmacies(
         etoile_doree: true,
         is_premium: true,
         subscription_plan: 'premium',
+        position: 0,
+        is_always_visible: true,
         subscription_status: currentStatus,
-        subscription_end_at: p.subscription_end_at || starMatch.expire_le,
+        subscription_end_at: starMatch.expire_le || p.subscription_end_at,
       };
     }
 
     const annualMatch = matches.find((a) => {
+      if (isStarPlanName(a.plan)) return false;
       const lower = (a.plan || '').toLowerCase();
       return (
         lower.includes('annuel') ||
@@ -716,6 +785,10 @@ function applyAbonnementsToPharmacies(
         ...p,
         plan: 'annual',
         is_registered: true,
+        etoile_doree: false,
+        is_premium: false,
+        position: 1,
+        is_always_visible: false,
         subscription_plan: 'basic',
         subscription_status: currentStatus,
         subscription_end_at: annualMatch.expire_le || p.subscription_end_at,
@@ -725,15 +798,20 @@ function applyAbonnementsToPharmacies(
 
     const greenMatch = matches.find(
       (a) =>
-        isPaidGreenPlanName(a.plan) ||
-        (Number(a.montant) >= 60000 && !String(a.plan || '').toLowerCase().includes('25'))
+        !isStarPlanName(a.plan) &&
+        (isPaidGreenPlanName(a.plan) ||
+          (Number(a.montant) >= 60000 && !String(a.plan || '').toLowerCase().includes('25')))
     );
     if (greenMatch) {
       return {
         ...p,
         plan: 'annual',
         is_registered: true,
-        subscription_plan: p.subscription_plan || 'basic',
+        etoile_doree: false,
+        is_premium: false,
+        position: 1,
+        is_always_visible: false,
+        subscription_plan: 'basic',
         subscription_status: currentStatus,
         subscription_end_at: greenMatch.expire_le || p.subscription_end_at,
       };
@@ -1058,7 +1136,26 @@ export async function fetchPendingPharmacies(): Promise<PharmaciePending[]> {
         }
       }
 
-      // 2. Source secondaire (compatibilité historique) : public.pharmacies_pending WHERE status = 'pending'
+      // 2. Pharmacies déjà approuvées pour filtrer tout résidu dans pharmacies_pending
+      const approvedIds = new Set<string>();
+      const approvedEmails = new Set<string>();
+      const approvedPhones = new Set<string>();
+      const approvedRes = await client
+        .from('pharmacies')
+        .select('id, email_pro, phone, tel, is_pending, is_active')
+        .eq('is_active', true);
+      if (!approvedRes.error && Array.isArray(approvedRes.data)) {
+        for (const r of approvedRes.data as any[]) {
+          if (r?.is_pending === true) continue;
+          if (r?.id) approvedIds.add(String(r.id));
+          const em = String(r?.email_pro || '').trim().toLowerCase();
+          if (em) approvedEmails.add(em);
+          const ph = String(r?.phone || r?.tel || '').replace(/\s+/g, '').trim();
+          if (ph) approvedPhones.add(ph);
+        }
+      }
+
+      // 3. Source secondaire (compatibilité historique) : public.pharmacies_pending WHERE status = 'pending'
       let legacyPendingRows: any[] = [];
       const legacyRes = await client
         .from('pharmacies_pending')
@@ -1070,6 +1167,8 @@ export async function fetchPendingPharmacies(): Promise<PharmaciePending[]> {
       }
 
       const byId = new Map<string, PharmaciePending>();
+      const seenEmails = new Set<string>();
+      const seenPhones = new Set<string>();
       const mapRow = (p: any): PharmaciePending => ({
         id: String(p.id),
         nom: p.nom || 'Pharmacie',
@@ -1091,14 +1190,57 @@ export async function fetchPendingPharmacies(): Promise<PharmaciePending[]> {
       });
 
       for (const row of pharmaPendingRows) {
-        if (row?.id && !isDemoPharmacy(row)) {
-          byId.set(String(row.id), mapRow(row));
+        if (!row?.id || isDemoPharmacy(row) || row.is_pending === false) continue;
+        const em = String(row.email_pro || '').trim().toLowerCase();
+        const ph = String(row.phone || row.tel || '').replace(/\s+/g, '').trim();
+        if ((em && approvedEmails.has(em)) || (ph && approvedPhones.has(ph))) {
+          continue;
         }
+        byId.set(String(row.id), mapRow(row));
+        if (em) seenEmails.add(em);
+        if (ph) seenPhones.add(ph);
       }
+
+      const stalePendingIdsToClean: string[] = [];
       for (const row of legacyPendingRows) {
-        if (row?.id && !byId.has(String(row.id))) {
-          byId.set(String(row.id), mapRow(row));
+        if (!row?.id || isDemoPharmacy(row)) continue;
+        const rid = String(row.id);
+        const em = String(row.email_pro || '').trim().toLowerCase();
+        const ph = String(row.phone || row.tel || '').replace(/\s+/g, '').trim();
+        if (
+          approvedIds.has(rid) ||
+          (em && approvedEmails.has(em)) ||
+          (ph && approvedPhones.has(ph))
+        ) {
+          stalePendingIdsToClean.push(rid);
+          continue;
         }
+        if (byId.has(rid) || (em && seenEmails.has(em)) || (ph && seenPhones.has(ph))) {
+          continue;
+        }
+        byId.set(rid, mapRow(row));
+        if (em) seenEmails.add(em);
+        if (ph) seenPhones.add(ph);
+      }
+
+      // Nettoyage silencieux des résidus déjà approuvés dans pharmacies_pending
+      if (stalePendingIdsToClean.length > 0) {
+        client
+          .from('pharmacies_pending')
+          .delete()
+          .in('id', stalePendingIdsToClean)
+          .then(
+            (res) => {
+              if (res.error) {
+                client
+                  .from('pharmacies_pending')
+                  .update({ status: 'approved' })
+                  .in('id', stalePendingIdsToClean)
+                  .then(() => {}, () => {});
+              }
+            },
+            () => {}
+          );
       }
 
       const list = Array.from(byId.values()).sort(
@@ -1379,18 +1521,58 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
         .eq('id', id)
         .maybeSingle();
 
+      const preSource: any = existingPharmaRow || pendingRow || memPending || found;
+      const preEmail = preSource?.email_pro
+        ? String(preSource.email_pro).trim().toLowerCase()
+        : null;
+      const prePhone = String(preSource?.phone || preSource?.tel || '').trim();
+
+      if (!existingPharmaRow && preEmail) {
+        const { data: byEmail } = await client
+          .from('pharmacies')
+          .select('*')
+          .ilike('email_pro', preEmail)
+          .order('is_active', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (byEmail?.id) {
+          existingPharmaRow = byEmail;
+        }
+      }
+
+      if (!existingPharmaRow && prePhone) {
+        const { data: byPhone } = await client
+          .from('pharmacies')
+          .select('*')
+          .or(`phone.eq.${prePhone},tel.eq.${prePhone}`)
+          .order('is_active', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (byPhone?.id) {
+          existingPharmaRow = byPhone;
+        }
+      }
+
       const source: any = existingPharmaRow || pendingRow || memPending || found;
-      const rowPhone = String(source?.phone || source?.tel || '').trim();
-      const targetUuid = isValidUuid(id) ? id : generateUuid();
+      const rowPhone = String(source?.phone || source?.tel || prePhone || '').trim();
+      const targetUuid = existingPharmaRow?.id || (isValidUuid(id) ? id : generateUuid());
 
       const existingSubStatus = normalizeSubscriptionStatus(
         existingPharmaRow?.subscription_status || found?.subscription_status
       );
+      const hasPaidPlanOnRow =
+        isStarPlanName(existingPharmaRow?.plan) ||
+        isPaidGreenPlanName(existingPharmaRow?.plan) ||
+        Boolean(existingPharmaRow?.etoile_doree || existingPharmaRow?.is_premium);
       const finalSubStatus: SubscriptionStatus =
-        existingSubStatus === 'ACTIVE' ? 'ACTIVE' : 'AFFICHAGE_SIMPLE';
+        existingSubStatus === 'ACTIVE' && hasPaidPlanOnRow
+          ? 'ACTIVE'
+          : isExplicitStarStatus(existingSubStatus) || isExplicitStandardStatus(existingSubStatus)
+          ? existingSubStatus
+          : 'AFFICHAGE_SIMPLE';
 
-      const normalizedEmailPro = source?.email_pro
-        ? String(source.email_pro).trim().toLowerCase()
+      const normalizedEmailPro = (source?.email_pro || preEmail)
+        ? String(source?.email_pro || preEmail).trim().toLowerCase()
         : null;
 
       const updateFields: Record<string, any> = {
@@ -1433,7 +1615,7 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
           ...(recoveredPass ? { mot_de_passe: recoveredPass } : {}),
         };
         let updateErr: any = null;
-        for (let attempt = 0; attempt < 10; attempt++) {
+        for (let attempt = 0; attempt < 12; attempt++) {
           const res = await client
             .from('pharmacies')
             .update(attemptUpdate)
@@ -1541,19 +1723,90 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
         }
       }
 
-      // Marque aussi l'éventuelle ligne dans pharmacies_pending comme transférée
+      const finalId = existingPharmaRow?.id || targetUuid;
+
+      // Nettoyage atomique des doublons éventuels en attente dans pharmacies
       try {
-        await client
-          .from('pharmacies_pending')
-          .update({
-            status: 'transferred',
-            reviewed_at: now,
-          })
-          .eq('id', id);
+        if (normalizedEmailPro) {
+          await client
+            .from('pharmacies')
+            .delete()
+            .neq('id', finalId)
+            .eq('is_pending', true)
+            .ilike('email_pro', normalizedEmailPro);
+        }
+        if (rowPhone) {
+          await client
+            .from('pharmacies')
+            .delete()
+            .neq('id', finalId)
+            .eq('is_pending', true)
+            .eq('phone', rowPhone);
+        }
       } catch {}
 
-      memoryPendingPharmacies = memoryPendingPharmacies.filter((p) => p.id !== id);
-      const finalId = existingPharmaRow?.id || targetUuid;
+      // Suppression ou marquage 'approved' dans pharmacies_pending (supprime la boucle de re-apparition)
+      const cleanPendingRecord = async (column: string, value: string) => {
+        try {
+          const delRes = await client
+            .from('pharmacies_pending')
+            .delete()
+            .eq(column, value);
+          if (delRes.error) {
+            const updRes = await client
+              .from('pharmacies_pending')
+              .update({ status: 'approved' })
+              .eq(column, value);
+            if (updRes.error) {
+              console.warn(
+                '[EFA GARDE] pharmacies_pending cleanup warning:',
+                updRes.error.message
+              );
+            }
+          }
+        } catch {}
+      };
+
+      await cleanPendingRecord('id', id);
+      if (finalId !== id) {
+        await cleanPendingRecord('id', finalId);
+      }
+      if (normalizedEmailPro) {
+        await cleanPendingRecord('email_pro', normalizedEmailPro);
+      }
+      if (rowPhone) {
+        await cleanPendingRecord('phone', rowPhone);
+      }
+
+      // Marquer la pré-inscription associée comme approuvée
+      try {
+        await client
+          .from('pre_inscriptions')
+          .update({ statut: 'approved', updated_at: now })
+          .eq('id', id);
+        if (normalizedEmailPro) {
+          await client
+            .from('pre_inscriptions')
+            .update({ statut: 'approved', updated_at: now })
+            .ilike('email', normalizedEmailPro);
+        }
+        if (rowPhone) {
+          await client
+            .from('pre_inscriptions')
+            .update({ statut: 'approved', updated_at: now })
+            .eq('telephone', rowPhone);
+        }
+      } catch {}
+
+      memoryPendingPharmacies = memoryPendingPharmacies.filter(
+        (p) =>
+          p.id !== id &&
+          p.id !== finalId &&
+          (!normalizedEmailPro ||
+            String(p.email_pro || '').trim().toLowerCase() !== normalizedEmailPro) &&
+          (!rowPhone || String(p.phone || '').trim() !== rowPhone)
+      );
+
       const existingMemIdx = memoryPharmacies.findIndex((p) => p.id === finalId);
       if (existingMemIdx >= 0) {
         memoryPharmacies[existingMemIdx] = {
@@ -1578,7 +1831,7 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
           horaires: source.horaires || '24h/24',
           piece_url: source.piece_url,
           photo_url: source.photo_url,
-          email_pro: source.email_pro,
+          email_pro: normalizedEmailPro || source.email_pro,
           plan: source.plan || 'register',
           subscription_status: finalSubStatus,
           is_online: Boolean(source.is_garde ?? source.is_online),
@@ -1597,6 +1850,7 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
     }
   } catch (err) {
     console.error('SUPABASE ERROR', err);
+    return false;
   }
 
   memoryPendingPharmacies = memoryPendingPharmacies.filter((p) => p.id !== id);
@@ -1922,6 +2176,7 @@ export async function setPharmacySubscriptionStatusSuperAdmin(
 
 export async function rejectPharmacySuperAdmin(id: string): Promise<boolean> {
   const now = new Date().toISOString();
+  const memPending = memoryPendingPharmacies.find((p) => p.id === id);
   memoryPendingPharmacies = memoryPendingPharmacies.filter((p) => p.id !== id);
   memoryPharmacies = memoryPharmacies.filter(
     (p) => !(p.id === id && (p.is_pending || p.is_active === false))
@@ -1943,13 +2198,29 @@ export async function rejectPharmacySuperAdmin(id: string): Promise<boolean> {
           );
         }
       }
-      const { error: pendErr } = await client
+      const delPendRes = await client
         .from('pharmacies_pending')
-        .update({ status: 'rejected', reviewed_at: now })
+        .delete()
         .eq('id', id);
-      if (pendErr) {
-        console.warn('[EFA] rejectPharmacySuperAdmin pending:', pendErr.message);
+      if (delPendRes.error) {
+        const { error: pendErr } = await client
+          .from('pharmacies_pending')
+          .update({ status: 'rejected' })
+          .eq('id', id);
+        if (pendErr) {
+          console.warn('[EFA] rejectPharmacySuperAdmin pending:', pendErr.message);
+        }
       }
+      if (memPending?.email_pro) {
+        await client
+          .from('pharmacies_pending')
+          .delete()
+          .eq('email_pro', memPending.email_pro.trim().toLowerCase());
+      }
+      await client
+        .from('pre_inscriptions')
+        .update({ statut: 'rejected', updated_at: now })
+        .eq('id', id);
     }
   } catch (err) {
     console.warn('[EFA] rejectPharmacySuperAdmin warning:', err);
@@ -2071,10 +2342,12 @@ export async function activateSubscriptionInDB(
 ): Promise<Pharmacie | null> {
   const { planType } = options;
   const now = new Date();
+  const nowIso = now.toISOString();
   const isPremium = planType === 'premium_140k' || planType === 'premium_15k';
   const durationDays =
     options.durationDays || (planType === 'premium_15k' ? 30 : 365);
   const end = new Date(now.getTime() + durationDays * 86400000);
+  const endIso = end.toISOString();
 
   const abnPlanName =
     planType === 'premium_140k'
@@ -2083,32 +2356,38 @@ export async function activateSubscriptionInDB(
       ? 'star_mensuel'
       : 'annuel_officine';
 
+  const exactPlanValue: PlanType =
+    planType === 'premium_140k'
+      ? 'populaire_annuel'
+      : planType === 'premium_15k'
+      ? 'populaire_mensuel'
+      : 'annual';
+
+  const exactPrix =
+    planType === 'premium_140k'
+      ? 140000
+      : planType === 'premium_15k'
+      ? 15000
+      : 90000;
+
   const updates: Partial<Pharmacie> = {
     subscription_plan: isPremium ? 'premium' : 'basic',
     subscription_status: 'ACTIVE',
-    subscription_start_at: now.toISOString(),
-    subscription_end_at: end.toISOString(),
-    subscription_end: end.toISOString(),
+    subscription_start_at: nowIso,
+    subscription_end_at: endIso,
+    subscription_end: endIso,
     subscription_days_left: durationDays,
     is_active: true,
     is_verified: true,
+    is_pending: false,
     is_premium: isPremium,
     etoile_doree: isPremium,
     position: isPremium ? 0 : 1,
     is_always_visible: isPremium,
     badge: isPremium ? 'POPULAIRE' : undefined,
-    plan:
-      planType === 'premium_140k'
-        ? 'populaire_annuel'
-        : planType === 'premium_15k'
-        ? 'populaire_mensuel'
-        : 'annual',
-    prix:
-      planType === 'premium_140k'
-        ? 140000
-        : planType === 'premium_15k'
-        ? 15000
-        : 90000,
+    plan: exactPlanValue,
+    prix: exactPrix,
+    updated_at: nowIso,
   };
 
   try {
@@ -2124,7 +2403,10 @@ export async function activateSubscriptionInDB(
         'is_premium',
         'etoile_doree',
       ]);
-      const updatePayload: Record<string, any> = { ...updates };
+      const updatePayload: Record<string, any> = {
+        ...updates,
+        badge: isPremium ? 'POPULAIRE' : null,
+      };
       Object.keys(updatePayload).forEach((k) => {
         if (updatePayload[k] === undefined) {
           delete updatePayload[k];
@@ -2132,7 +2414,7 @@ export async function activateSubscriptionInDB(
       });
 
       let phErr: any = null;
-      for (let attempt = 0; attempt < 8; attempt++) {
+      for (let attempt = 0; attempt < 15; attempt++) {
         const res = await client
           .from('pharmacies')
           .update(updatePayload)
@@ -2160,71 +2442,91 @@ export async function activateSubscriptionInDB(
           .from('pharmacies')
           .update({
             is_active: true,
+            is_pending: false,
             subscription_status: 'ACTIVE',
             subscription_plan: isPremium ? 'premium' : 'basic',
-            plan: updates.plan,
-            subscription_end_at: updates.subscription_end_at,
+            plan: exactPlanValue,
+            subscription_end_at: endIso,
             etoile_doree: isPremium,
             is_premium: isPremium,
+            updated_at: nowIso,
           })
           .eq('id', pharmacyId);
         if (minPhErr) {
-          await client
+          const { error: lastResErr } = await client
             .from('pharmacies')
             .update({
               is_active: true,
               subscription_status: 'ACTIVE',
-              plan: updates.plan,
+              plan: exactPlanValue,
               etoile_doree: isPremium,
               is_premium: isPremium,
             })
             .eq('id', pharmacyId);
-          console.error(
-            '[EFA GARDE] Erreur UPDATE pharmacies (abonnement):',
-            minPhErr
-          );
+          if (lastResErr) {
+            console.error(
+              '[EFA GARDE] Erreur UPDATE pharmacies (abonnement):',
+              lastResErr
+            );
+            return null;
+          }
         }
       }
 
       const currentPharma = memoryPharmacies.find((p) => p.id === pharmacyId);
-      const pharmaNom = updates.nom || currentPharma?.nom || 'Pharmacie';
+      const pharmaNom = currentPharma?.nom || 'Pharmacie';
 
-      let existingAbn: any = null;
-      const byPharmacie = await client
+      let existingAbnRows: Array<{ id: string; created_at?: string }> = [];
+      const byPharmacieRes = await client
         .from('abonnements')
-        .select('id')
+        .select('id, created_at')
         .eq('pharmacie_id', pharmacyId)
-        .limit(1)
-        .maybeSingle();
+        .order('created_at', { ascending: false });
 
-      if (!byPharmacie.error && byPharmacie.data?.id) {
-        existingAbn = byPharmacie.data;
+      if (!byPharmacieRes.error && Array.isArray(byPharmacieRes.data)) {
+        existingAbnRows = byPharmacieRes.data as Array<{ id: string; created_at?: string }>;
       } else {
-        const byPharmacy = await client
+        const byPharmacyRes = await client
           .from('abonnements')
-          .select('id')
+          .select('id, created_at')
           .eq('pharmacy_id', pharmacyId)
-          .limit(1)
-          .maybeSingle();
-        if (!byPharmacy.error && byPharmacy.data?.id) {
-          existingAbn = byPharmacy.data;
+          .order('created_at', { ascending: false });
+        if (!byPharmacyRes.error && Array.isArray(byPharmacyRes.data)) {
+          existingAbnRows = byPharmacyRes.data as Array<{ id: string; created_at?: string }>;
         }
       }
 
-      if (existingAbn?.id) {
+      const targetAbnId = existingAbnRows[0]?.id || null;
+
+      if (existingAbnRows.length > 1 && targetAbnId) {
+        const obsoleteIds = existingAbnRows
+          .slice(1)
+          .map((r) => r.id)
+          .filter(Boolean);
+        if (obsoleteIds.length > 0) {
+          await client
+            .from('abonnements')
+            .update({ statut: 'remplace', expire_le: nowIso, updated_at: nowIso })
+            .in('id', obsoleteIds);
+        }
+      }
+
+      if (targetAbnId) {
         const { error: abnUpdErr } = await client
           .from('abonnements')
           .update({
             pharmacie_id: pharmacyId,
+            pharmacy_id: pharmacyId,
             nom_pharmacie: pharmaNom,
             plan: abnPlanName,
             statut: 'paye_valide',
-            montant: updates.prix || 90000,
-            date_debut: now.toISOString(),
-            expire_le: end.toISOString(),
-            updated_at: now.toISOString(),
+            montant: exactPrix,
+            date_debut: nowIso,
+            expire_le: endIso,
+            validated_at: nowIso,
+            updated_at: nowIso,
           })
-          .eq('id', existingAbn.id);
+          .eq('id', targetAbnId);
         if (abnUpdErr) {
           console.warn(
             '[EFA GARDE] UPDATE abonnements complet échoué, tentative minimale:',
@@ -2233,12 +2535,13 @@ export async function activateSubscriptionInDB(
           const { error: minAbnErr } = await client
             .from('abonnements')
             .update({
+              pharmacie_id: pharmacyId,
               statut: 'paye_valide',
               plan: abnPlanName,
-              montant: updates.prix || 90000,
-              expire_le: end.toISOString(),
+              montant: exactPrix,
+              expire_le: endIso,
             })
-            .eq('id', existingAbn.id);
+            .eq('id', targetAbnId);
           if (minAbnErr) {
             console.error('[EFA GARDE] Erreur UPDATE abonnements:', minAbnErr);
           }
@@ -2248,15 +2551,17 @@ export async function activateSubscriptionInDB(
         const abnPayload = {
           id: abnId,
           pharmacie_id: pharmacyId,
+          pharmacy_id: pharmacyId,
           entreprise_id: pharmacyId,
           nom_pharmacie: pharmaNom,
           plan: abnPlanName,
           statut: 'paye_valide',
-          montant: updates.prix || 90000,
-          date_debut: now.toISOString(),
-          expire_le: end.toISOString(),
-          created_at: now.toISOString(),
-          updated_at: now.toISOString(),
+          montant: exactPrix,
+          date_debut: nowIso,
+          expire_le: endIso,
+          validated_at: nowIso,
+          created_at: nowIso,
+          updated_at: nowIso,
         };
         const { error: abnInsertErr } = await client
           .from('abonnements')
@@ -2273,9 +2578,9 @@ export async function activateSubscriptionInDB(
               nom_pharmacie: pharmaNom,
               plan: abnPlanName,
               statut: 'paye_valide',
-              montant: updates.prix || 90000,
-              date_debut: now.toISOString(),
-              expire_le: end.toISOString(),
+              montant: exactPrix,
+              date_debut: nowIso,
+              expire_le: endIso,
             },
           ]);
           if (minErr) {
@@ -2283,12 +2588,42 @@ export async function activateSubscriptionInDB(
           }
         }
       }
+
+      memoryDemandesAbonnement = memoryDemandesAbonnement.filter(
+        (d) => d.pharmacie_id !== pharmacyId && d.pharmacy_id !== pharmacyId
+      );
+      memoryDemandesAbonnement.unshift({
+        id: targetAbnId || generateUuid(),
+        nom_pharmacie: pharmaNom,
+        telephone: currentPharma?.tel || currentPharma?.phone || '',
+        email: currentPharma?.email_pro,
+        montant: exactPrix,
+        plan: abnPlanName,
+        statut: 'paye_valide',
+        created_at: nowIso,
+        validated_at: nowIso,
+        expire_le: endIso,
+        pharmacy_id: pharmacyId,
+        pharmacie_id: pharmacyId,
+      });
     }
   } catch (err) {
     console.error('[EFA GARDE] Failed to update DB:', err);
+    return null;
   }
 
-  const updated = updatePharmacySuperAdmin(pharmacyId, updates);
+  let updated: Pharmacie | null = null;
+  const idx = memoryPharmacies.findIndex((p) => p.id === pharmacyId);
+  if (idx >= 0) {
+    memoryPharmacies[idx] = { ...memoryPharmacies[idx], ...updates };
+    updated = memoryPharmacies[idx];
+  } else {
+    updated = await fetchPharmacyById(pharmacyId);
+    if (updated) {
+      updated = { ...updated, ...updates };
+      syncPharmacyMemory(updated);
+    }
+  }
   await fetchDemandesAbonnement().catch(() => {});
   notifyChange();
   return updated;
@@ -2302,7 +2637,7 @@ export async function fetchPharmacyById(id: string): Promise<Pharmacie | null> {
         .from('pharmacies')
         .select('*')
         .eq('id', id)
-        .single();
+        .maybeSingle();
       if (!error && data) {
         const normalized = normalizePharmacyRow(data);
         syncPharmacyMemory(normalized);
@@ -2313,6 +2648,36 @@ export async function fetchPharmacyById(id: string): Promise<Pharmacie | null> {
     console.warn('[EFA GARDE] fetchPharmacyById fallback:', err);
   }
   return memoryPharmacies.find((p) => p.id === id) || null;
+}
+
+export async function fetchPharmacyByEmail(email: string): Promise<Pharmacie | null> {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanEmail) return null;
+  try {
+    const client = getSupabaseClient();
+    if (client) {
+      const { data, error } = await client
+        .from('pharmacies')
+        .select('*')
+        .ilike('email_pro', cleanEmail)
+        .order('is_active', { ascending: false })
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (!error && data) {
+        const normalized = normalizePharmacyRow(data);
+        syncPharmacyMemory(normalized);
+        return normalized;
+      }
+    }
+  } catch (err) {
+    console.warn('[EFA GARDE] fetchPharmacyByEmail fallback:', err);
+  }
+  return (
+    memoryPharmacies.find(
+      (p) => (p.email_pro || '').trim().toLowerCase() === cleanEmail
+    ) || null
+  );
 }
 
 export async function approvePendingPharmacy(
@@ -2964,16 +3329,14 @@ export function getConnectedPharmacyContext(): ConnectedPharmacyContext {
     session = null;
   }
 
-  const storedRole =
+  const storedRole = String(
     localStorage.getItem('efa_garde_role') ||
-    localStorage.getItem('role') ||
-    session?.role;
-
-  const isPharmaUser =
-    storedRole === 'pharma' ||
-    session?.role === 'pharma' ||
-    session?.role === 'pharma_active' ||
-    session?.role === 'pharma_pending';
+      localStorage.getItem('role') ||
+      session?.role ||
+      ''
+  )
+    .trim()
+    .toLowerCase();
 
   const rawAuthUid =
     (isValidUuid(authenticatedClientUuid) ? authenticatedClientUuid : null) ||
@@ -2981,6 +3344,21 @@ export function getConnectedPharmacyContext(): ConnectedPharmacyContext {
     localStorage.getItem('efa_client_id');
   const authUserId = isValidUuid(rawAuthUid) ? rawAuthUid.trim() : null;
   const email = session?.email ? String(session.email).trim().toLowerCase() : null;
+
+  if (storedRole === 'client') {
+    return { isPharmaUser: false, pharmacyId: null, authUserId, email };
+  }
+
+  const sessionRole = String(session?.role || '').trim().toLowerCase();
+  const isPharmaUser =
+    storedRole === 'pharma' ||
+    storedRole === 'pharmacien' ||
+    storedRole === 'pharmacy' ||
+    storedRole === 'pharma_active' ||
+    storedRole === 'pharma_pending' ||
+    sessionRole === 'pharma' ||
+    sessionRole === 'pharma_active' ||
+    sessionRole === 'pharma_pending';
 
   if (!isPharmaUser) {
     return { isPharmaUser: false, pharmacyId: null, authUserId, email };
@@ -3462,10 +3840,11 @@ export async function validateSubscriptionPaymentAndGenerateCode(
         const isStar = isStarPlanName(effectivePlan);
         const lowerEffPlan = effectivePlan.toLowerCase();
         const isAnnual90k =
-          lowerEffPlan.includes('annuel') ||
-          lowerEffPlan.includes('annual') ||
-          lowerEffPlan.includes('90') ||
-          effectiveMontant >= 60000;
+          !isStar &&
+          (lowerEffPlan.includes('annuel') ||
+            lowerEffPlan.includes('annual') ||
+            lowerEffPlan.includes('90') ||
+            effectiveMontant >= 60000);
         const pharmaPlanValue: PlanType = isStar
           ? lowerEffPlan.includes('annuel')
             ? 'populaire_annuel'
@@ -3490,6 +3869,11 @@ export async function validateSubscriptionPaymentAndGenerateCode(
           pharmaUpdate.is_premium = true;
         } else if (!isRegistrationOnly25k) {
           pharmaUpdate.subscription_plan = 'basic';
+          pharmaUpdate.etoile_doree = false;
+          pharmaUpdate.is_premium = false;
+        } else {
+          pharmaUpdate.etoile_doree = false;
+          pharmaUpdate.is_premium = false;
         }
         const protectedUpdateCols = new Set([
           'is_active',
@@ -4670,7 +5054,7 @@ export function addMessage(
         sender
       )
     ) {
-      throw new Error('auto-chat interdit : vous ne pouvez pas vous écrire à vous-même.');
+      throw new Error('auto-chat interdit : Vous ne pouvez pas vous écrire à vous-même.');
     }
 
     const targetPharma = memoryPharmacies.find(
@@ -4682,6 +5066,15 @@ export function addMessage(
     if (targetPharma && !isPharmacyChatSubscriptionActive(targetPharma)) {
       throw new Error(
         'Messagerie verrouillée : cette pharmacie est en mode AFFICHAGE SIMPLE (abonnement actif requis).'
+      );
+    }
+    if (
+      sender === 'client' &&
+      targetPharma &&
+      !Boolean(targetPharma.is_garde ?? targetPharma.is_online)
+    ) {
+      throw new Error(
+        "Cette pharmacie n'est pas de garde actuellement, vous ne pouvez pas lui écrire."
       );
     }
   }

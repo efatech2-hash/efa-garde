@@ -14,6 +14,7 @@ import {
   PharmacyStatsSummary,
   subscribeToStore,
   fetchPharmacyById,
+  fetchPharmacyByEmail,
   fetchApprovedPharmacies,
   getSupabaseClient,
   isPharmacyChatSubscriptionActive,
@@ -57,50 +58,115 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
   const session = getSession();
   const [pharmacies, setPharmacies] = useState<Pharmacie[]>(() => loadPharmacies());
 
-  const targetId =
+  const initialTargetId =
     session?.pharmaId ||
     localStorage.getItem('efa_active_pharma_id') ||
     localStorage.getItem('pharma_id') ||
     '';
-  const currentPharma = targetId
-    ? pharmacies.find((p) => p.id === targetId)
-    : undefined;
+
+  const [resolvedTargetId, setResolvedTargetId] = useState<string>(initialTargetId);
+  const [directPharma, setDirectPharma] = useState<Pharmacie | null>(null);
+  const [isLoadingPharma, setIsLoadingPharma] = useState<boolean>(
+    () => !pharmacies.find((p) => p.id === initialTargetId)
+  );
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const currentPharma =
+    (resolvedTargetId
+      ? pharmacies.find((p) => p.id === resolvedTargetId)
+      : undefined) ||
+    directPharma ||
+    undefined;
 
   // Écouter les mises à jour du store (intra-onglets et inter-fenêtres)
   useEffect(() => {
     const unsub = subscribeToStore(() => {
-      setPharmacies(loadPharmacies());
+      const nextList = loadPharmacies();
+      setPharmacies(nextList);
+      if (resolvedTargetId) {
+        const match = nextList.find((p) => p.id === resolvedTargetId);
+        if (match) {
+          setDirectPharma(match);
+          setIsLoadingPharma(false);
+        }
+      }
     });
     return () => unsub();
-  }, []);
+  }, [resolvedTargetId]);
 
-  // Synchronisation DB en direct & Realtime Supabase pour l'officine
+  // Synchronisation DB en direct & Realtime Supabase pour l'officine (sans blocage infini)
   useEffect(() => {
-    if (!targetId) return;
+    let cancelled = false;
+    const syncPharmaFromDB = async () => {
+      setIsLoadingPharma(true);
+      setLoadError(null);
+      try {
+        let fresh: Pharmacie | null = null;
+        if (resolvedTargetId && resolvedTargetId !== 'pharma-1') {
+          fresh = await fetchPharmacyById(resolvedTargetId);
+        }
+        if (!fresh && session?.email) {
+          fresh = await fetchPharmacyByEmail(session.email);
+        }
+        if (cancelled) return;
 
-    fetchPharmacyById(targetId).then((fresh) => {
-      if (fresh) {
-        setPharmacies(loadPharmacies());
+        if (fresh) {
+          setDirectPharma(fresh);
+          if (fresh.id && fresh.id !== resolvedTargetId) {
+            setResolvedTargetId(fresh.id);
+            localStorage.setItem('pharma_id', fresh.id);
+            localStorage.setItem('efa_active_pharma_id', fresh.id);
+          }
+          setPharmacies(loadPharmacies());
+        } else {
+          setLoadError('Officine introuvable ou en attente de validation.');
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.warn('[EFA] DashboardPharma sync error:', err);
+          setLoadError('Impossible de charger votre officine pour le moment.');
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingPharma(false);
+        }
       }
-    }).catch(() => {});
+    };
+
+    syncPharmaFromDB();
 
     const sb = getSupabaseClient();
-    if (!sb) return;
+    if (!sb || !resolvedTargetId || resolvedTargetId === 'pharma-1') {
+      return () => {
+        cancelled = true;
+      };
+    }
 
     const channel = sb
-      .channel('pharmacie-dashboard-' + targetId)
+      .channel('pharmacie-dashboard-' + resolvedTargetId)
       .on(
         'postgres_changes',
         {
           event: 'UPDATE',
           schema: 'public',
           table: 'pharmacies',
-          filter: `id=eq.${targetId}`,
+          filter: `id=eq.${resolvedTargetId}`,
         },
         (payload) => {
           if (payload.new) {
+            const raw = payload.new as any;
+            const syncedGarde = Boolean(raw.is_garde ?? raw.is_online);
+            const patch: Partial<Pharmacie> = {
+              ...raw,
+              is_garde: syncedGarde,
+              is_online: syncedGarde,
+            };
+            setDirectPharma((prev) =>
+              prev && prev.id === resolvedTargetId ? { ...prev, ...patch } : prev
+            );
             setPharmacies((prev) =>
-              prev.map((p) => (p.id === targetId ? { ...p, ...(payload.new as Pharmacie) } : p))
+              prev.map((p) => (p.id === resolvedTargetId ? { ...p, ...patch } : p))
             );
           }
         }
@@ -108,9 +174,10 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
       .subscribe();
 
     return () => {
+      cancelled = true;
       sb.removeChannel(channel);
     };
-  }, [targetId]);
+  }, [resolvedTargetId, session?.email, reloadNonce]);
 
   const [gardes, setGardes] = useState<Garde[]>([]);
   const [autoSync, setAutoSync] = useState(true);
@@ -292,9 +359,34 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
   };
 
   if (!currentPharma) {
+    if (isLoadingPharma) {
+      return (
+        <div className="p-8 text-center text-slate-400">
+          Chargement de votre officine...
+        </div>
+      );
+    }
     return (
-      <div className="p-8 text-center text-slate-400">
-        Chargement de votre officine...
+      <div className="p-8 max-w-md mx-auto text-center space-y-4">
+        <p className="text-sm font-bold text-slate-200">
+          {loadError || 'Officine introuvable ou session expirée.'}
+        </p>
+        <div className="flex items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => setReloadNonce((n) => n + 1)}
+            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+          >
+            Réessayer
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('map')}
+            className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer border border-slate-700"
+          >
+            Retour à la carte
+          </button>
+        </div>
       </div>
     );
   }

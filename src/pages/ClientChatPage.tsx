@@ -295,6 +295,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
       }
       const updatedPharma = res.pharmacies.find((p) => p.id === pharmacy.id);
       if (updatedPharma) {
+        setFetchedPharma(updatedPharma);
         setPharmaOnline(Boolean(updatedPharma.is_garde ?? updatedPharma.is_online));
       }
     } catch (err) {
@@ -355,6 +356,14 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
       return;
     }
 
+    const isGardeNow = Boolean(pharmacy.is_garde ?? pharmacy.is_online);
+    setPharmaOnline(isGardeNow);
+    if (!isGardeNow || !isPharmaSubActive) {
+      setConversation(null);
+      setMessages([]);
+      return;
+    }
+
     let cancelled = false;
     setSelfChatBlocked(false);
 
@@ -400,7 +409,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [pharmacy?.id, clientId]);
+  }, [pharmacy?.id, clientId, pharmacy?.is_garde, pharmacy?.is_online, isPharmaSubActive]);
 
   // Subscribe to changes (messages & status)
   useEffect(() => {
@@ -433,7 +442,10 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
       }
 
       const currentPharma = pharmaciesRef.current.find((p) => p.id === pharmacieId);
-      if (currentPharma) setPharmaOnline(Boolean(currentPharma.is_garde ?? currentPharma.is_online));
+      if (currentPharma) {
+        setFetchedPharma(currentPharma);
+        setPharmaOnline(Boolean(currentPharma.is_garde ?? currentPharma.is_online));
+      }
     });
 
     const unsubscribePresence = trackPresence(
@@ -445,7 +457,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
       },
       (users) => {
         const pharmaActive = users.some((u) => u.role === 'pharma' && u.pharmacieId === pharmacy?.id);
-        if (pharmaActive) {
+        if (pharmaActive && Boolean(pharmacy?.is_garde ?? pharmacy?.is_online)) {
           setPharmaOnline(true);
         }
       }
@@ -520,14 +532,18 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
   // Send Text Message
   const handleSendText = (textToSend?: string) => {
     if (isSelfPharma || selfChatBlocked) {
-      showToast('Vous ne pouvez pas vous écrire à vous-même');
+      showToast('Vous ne pouvez pas vous écrire à vous-même.');
       return;
     }
     const text = (textToSend !== undefined ? textToSend : inputText).trim();
     if (!text || !conversation) return;
 
     if (!canClientChat) {
-      showToast('Chat indisponible : cette pharmacie n’est pas de garde.');
+      showToast(
+        !isPharmaSubActive
+          ? 'Messagerie verrouillée : cette pharmacie est en mode Affichage Simple.'
+          : "Cette pharmacie n'est pas de garde actuellement, vous ne pouvez pas lui écrire."
+      );
       return;
     }
 
@@ -572,6 +588,14 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
   // VOCAL / MediaRecorder API
   // ==========================================
   const startRecording = async () => {
+    if (isSelfPharma || selfChatBlocked) {
+      showToast('Vous ne pouvez pas vous écrire à vous-même.');
+      return;
+    }
+    if (!canClientChat) {
+      showToast("Cette pharmacie n'est pas de garde actuellement, vous ne pouvez pas lui écrire.");
+      return;
+    }
     setMicPermissionError(null);
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -636,7 +660,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
         // Libération des pistes audio du micro
         recorder.stream.getTracks().forEach((track) => track.stop());
 
-        if (conversation && audioBlob.size > 0 && !isSelfPharma && !selfChatBlocked) {
+        if (conversation && audioBlob.size > 0 && !isSelfPharma && !selfChatBlocked && canClientChat) {
           setIsSending(true);
           // Envoi de l'audio vers Supabase Storage (avec fallback garanti en Data URL)
           const audioUrl = await uploadMediaToSupabase(audioBlob, 'audio');
@@ -745,14 +769,14 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
 
   const handleSendPhoto = async () => {
     if (isSelfPharma || selfChatBlocked) {
-      showToast('Vous ne pouvez pas vous écrire à vous-même');
+      showToast('Vous ne pouvez pas vous écrire à vous-même.');
       return;
     }
     if (!canClientChat) {
       showToast(
         !isPharmaSubActive
           ? 'Messagerie verrouillée : pharmacie en mode Affichage Simple.'
-          : 'Chat indisponible : cette pharmacie n’est pas de garde.'
+          : "Cette pharmacie n'est pas de garde actuellement, vous ne pouvez pas lui écrire."
       );
       return;
     }
@@ -853,6 +877,14 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
   // Envoi de la position GPS avec gestion d'autorisation
   const handleSendLocation = () => {
     if (!pharmacy) return;
+    if (isSelfPharma || selfChatBlocked) {
+      showToast('Vous ne pouvez pas vous écrire à vous-même.');
+      return;
+    }
+    if (!canClientChat) {
+      showToast("Cette pharmacie n'est pas de garde actuellement, vous ne pouvez pas lui écrire.");
+      return;
+    }
     if (!navigator.geolocation) {
       showToast('Autorisez micro/galerie/GPS');
       return;
@@ -865,7 +897,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
         const { latitude, longitude } = pos.coords;
         const itineraryUrl = `https://www.google.com/maps/dir/?api=1&origin=${latitude.toFixed(5)},${longitude.toFixed(5)}&destination=${pharmacy.lat},${pharmacy.lng}&travelmode=driving`;
         const text = `📍 Ma position GPS & itinéraire : ${itineraryUrl}`;
-        if (conversation && !isSelfPharma && !selfChatBlocked) {
+        if (conversation && !isSelfPharma && !selfChatBlocked && canClientChat) {
           try {
             addMessage(conversation.id, 'client', text, {
               type: 'text',
@@ -941,7 +973,30 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
             C&apos;est votre pharmacie
           </span>
           <p className="text-base font-bold text-white">
-            Vous ne pouvez pas vous écrire à vous-même
+            Vous ne pouvez pas vous écrire à vous-même.
+          </p>
+          <button
+            type="button"
+            onClick={onBack}
+            className="w-full px-4 py-2.5 rounded-xl bg-[#0A3D8F] hover:bg-[#082e6d] text-white font-bold cursor-pointer"
+          >
+            Retour à la carte
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!Boolean(pharmacy.is_garde ?? pharmacy.is_online)) {
+    return (
+      <div className="h-[100dvh] flex flex-col items-center justify-center bg-[#0b141a] text-slate-200 p-6 text-center">
+        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-2xl">
+          <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-slate-700/70 text-slate-300 border border-slate-600">
+            Fermé • Hors garde
+          </span>
+          <h3 className="text-lg font-extrabold text-white">{pharmacy.nom}</h3>
+          <p className="text-sm sm:text-base font-semibold text-amber-200 leading-relaxed">
+            Cette pharmacie n&apos;est pas de garde actuellement, vous ne pouvez pas lui écrire.
           </p>
           <button
             type="button"
@@ -1273,7 +1328,7 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
             <span className="text-xs sm:text-sm font-semibold text-center sm:text-left">
               {!isPharmaSubActive
                 ? "Messagerie et envoi de photos verrouillés : cette pharmacie est en mode Affichage Simple. Vous pouvez l'appeler ou ouvrir l'itinéraire."
-                : "Le chat direct est réservé aux pharmacies actuellement de garde et actives."}
+                : "Cette pharmacie n'est pas de garde actuellement, vous ne pouvez pas lui écrire."}
             </span>
             <button
               type="button"

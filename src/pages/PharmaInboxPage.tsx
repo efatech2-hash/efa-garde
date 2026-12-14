@@ -484,7 +484,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
     if (!text || !selectedConv) return;
 
     if (isSelfConvForCurrentPharma(selectedConv)) {
-      showToast('Vous ne pouvez pas vous écrire à vous-même');
+      showToast('Vous ne pouvez pas vous écrire à vous-même.');
       return;
     }
 
@@ -544,7 +544,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
   const handleSendPhoto = async () => {
     if (!pendingPhoto || !selectedConv || !currentPharma) return;
     if (isSelfConvForCurrentPharma(selectedConv)) {
-      showToast('Vous ne pouvez pas vous écrire à vous-même');
+      showToast('Vous ne pouvez pas vous écrire à vous-même.');
       return;
     }
     const isAdminThread =
@@ -661,7 +661,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
 
         if (selectedConv && audioBlob.size > 0) {
           if (isSelfConvForCurrentPharma(selectedConv)) {
-            showToast('Vous ne pouvez pas vous écrire à vous-même');
+            showToast('Vous ne pouvez pas vous écrire à vous-même.');
             return;
           }
           const isAdminThread =

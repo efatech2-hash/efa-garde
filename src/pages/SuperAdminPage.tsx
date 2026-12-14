@@ -150,6 +150,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
 
   // Pharmacies enregistrées en attente de validation ("Quelqu'un a souscrit")
   const [pendingPharmacies, setPendingPharmacies] = useState<PharmaciePending[]>(() => loadPendingPharmacies());
+  const [approvingPendingId, setApprovingPendingId] = useState<string | null>(null);
 
   // Codes 4 chiffres récemment générés
   const [generatedCodes, setGeneratedCodes] = useState<Record<string, string>>({});
@@ -605,45 +606,65 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   // Action : Valider l'inscription d'une pharmacie soumise ("Quelqu'un a souscrit")
   // -> Seulement après cette validation, la pharmacie devient visible sur l'application publique !
   const handleApprovePharmacy = async (pendingId: string) => {
-    const success = await approvePharmacySuperAdmin(pendingId);
-    if (success) {
-      await fetchPharmacies();
-      setPharmacies(loadPharmacies());
-      await refreshPending();
-      showToast(`🎉 Pharmacie validée avec succès ! Elle est désormais visible sur l'application.`);
-    } else {
-      showToast(`⚠️ Erreur lors de la validation dans Supabase. Vérifiez les logs console.`);
+    if (approvingPendingId) return;
+    setApprovingPendingId(pendingId);
+    try {
+      const success = await approvePharmacySuperAdmin(pendingId);
+      if (success) {
+        setPendingPharmacies((prev) => prev.filter((item) => item.id !== pendingId));
+        await fetchPharmacies();
+        setPharmacies(loadPharmacies());
+        await refreshPending();
+        showToast(`🎉 Pharmacie validée avec succès ! Elle est désormais visible sur l'application.`);
+      } else {
+        showToast(`⚠️ Erreur lors de la validation dans Supabase. Vérifiez les logs console.`);
+      }
+    } finally {
+      setApprovingPendingId(null);
     }
   };
 
   // Action : Refuser la souscription d'une pharmacie
   const handleRejectPharmacy = async (pendingId: string) => {
     await rejectPharmacySuperAdmin(pendingId);
+    setPendingPharmacies((prev) => prev.filter((item) => item.id !== pendingId));
     await refreshPending();
     showToast(`Demande de souscription refusée.`);
   };
 
   // 1. Action: BOUTON PLAN STAR MENSUEL (15.000F) : couleur jaune bg-yellow-500
-  // Au clic : subscription_plan='premium', subscription_status='active', subscription_start_at=NOW(), subscription_end_at=NOW() + 30 days
+  // Au clic : subscription_plan='premium', subscription_status='ACTIVE', subscription_start_at=NOW(), subscription_end_at=NOW() + 30 days
   const handleActivatePopulaireMensuel = async (p: Pharmacie) => {
-    await activateSubscriptionInDB(p.id, { planType: 'premium_15k' });
+    const updated = await activateSubscriptionInDB(p.id, { planType: 'premium_15k' });
+    if (!updated) {
+      showToast(`⚠️ Erreur Supabase lors de l'activation PLAN STAR MENSUEL pour "${p.nom}".`);
+      return;
+    }
     await fetchPharmacies();
     setPharmacies(loadPharmacies());
     showToast(`⭐ "${p.nom}" activée en PLAN STAR MENSUEL (15.000F) pour 30 jours en DB !`);
   };
 
   // 2. Action: BOUTON PLAN STAR ANNUEL (140.000F) : couleur jaune dégradé bg-gradient-to-r from-yellow-400 to-yellow-600
-  // Au clic : subscription_plan='premium', subscription_status='active', subscription_start_at=NOW(), subscription_end_at=NOW() + 365 days
+  // Au clic : subscription_plan='premium', subscription_status='ACTIVE', subscription_start_at=NOW(), subscription_end_at=NOW() + 365 days
   const handleActivatePopulaireAnnuel = async (p: Pharmacie) => {
-    await activateSubscriptionInDB(p.id, { planType: 'premium_140k' });
+    const updated = await activateSubscriptionInDB(p.id, { planType: 'premium_140k' });
+    if (!updated) {
+      showToast(`⚠️ Erreur Supabase lors de l'activation PLAN STAR ANNUEL pour "${p.nom}".`);
+      return;
+    }
     await fetchPharmacies();
     setPharmacies(loadPharmacies());
     showToast(`👑 "${p.nom}" activée en PLAN STAR ANNUEL (140.000F) pour 1 an en DB !`);
   };
 
-  // 3. Action: Activer 1 an (90.000F) => subscription_plan='basic', subscription_status='active', subscription_end_at = now + 365j
+  // 3. Action: Activer 1 an (90.000F) => subscription_plan='basic', subscription_status='ACTIVE', subscription_end_at = now + 365j
   const handleActivate1Year = async (p: Pharmacie) => {
-    await activateSubscriptionInDB(p.id, { planType: 'basic_90k' });
+    const updated = await activateSubscriptionInDB(p.id, { planType: 'basic_90k' });
+    if (!updated) {
+      showToast(`⚠️ Erreur Supabase lors de l'activation PLAN ANNUEL 90.000F pour "${p.nom}".`);
+      return;
+    }
     await fetchPharmacies();
     setPharmacies(loadPharmacies());
     showToast(`💼 "${p.nom}" activée pour 1 an STANDARD (90.000F) en DB !`);
@@ -651,29 +672,55 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
 
   // 4. Action: Activer enregistrement (25.000F) => GRIS AFFICHAGE_SIMPLE en bas de liste, is_registered=true, is_active=true, is_verified=true
   const handleActivateRegistration = async (p: Pharmacie) => {
+    const nowIso = new Date().toISOString();
     const updates: Partial<Pharmacie> = {
       is_registered: true,
       is_active: true,
       is_verified: true,
+      is_pending: false,
       is_premium: false,
       etoile_doree: false,
+      position: 2,
+      is_always_visible: false,
+      badge: undefined,
       subscription_plan: 'basic',
       plan: 'register',
       subscription_status: 'AFFICHAGE_SIMPLE',
+      subscription_end_at: undefined,
       prix: 25000,
+      updated_at: nowIso,
     };
 
     try {
       const client = getSupabaseClient();
       if (client) {
-        await client.from('pharmacies').update(updates).eq('id', p.id);
+        await client
+          .from('pharmacies')
+          .update({
+            ...updates,
+            badge: null,
+            subscription_end_at: null,
+          })
+          .eq('id', p.id);
+        const abnResetRes = await client
+          .from('abonnements')
+          .update({ statut: 'remplace', expire_le: nowIso, updated_at: nowIso })
+          .eq('pharmacie_id', p.id)
+          .eq('statut', 'paye_valide');
+        if (abnResetRes.error) {
+          await client
+            .from('abonnements')
+            .update({ statut: 'remplace', expire_le: nowIso })
+            .eq('pharmacy_id', p.id)
+            .eq('statut', 'paye_valide');
+        }
       }
     } catch (err) {
       console.warn('Supabase update warning:', err);
     }
 
     updatePharmacySuperAdmin(p.id, updates);
-    await fetchPharmacies();
+    await Promise.all([fetchPharmacies(), refreshDemandes()]);
     setPharmacies(loadPharmacies());
     showToast(`✅ Enregistrement (25.000F) validé pour "${p.nom}" en mode AFFICHAGE SIMPLE (badge gris).`);
   };
@@ -1205,14 +1252,20 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     <div className="flex items-center gap-2 pt-1">
                       <button
                         onClick={() => handleApprovePharmacy(item.id)}
-                        className="flex-1 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition-all shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+                        disabled={approvingPendingId === item.id}
+                        className="flex-1 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-black text-xs transition-all shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer active:scale-98"
                       >
                         <Check className="w-4 h-4" />
-                        <span>VALIDER ET PUBLIER SUR L'APPLICATION</span>
+                        <span>
+                          {approvingPendingId === item.id
+                            ? 'VALIDATION EN COURS...'
+                            : "VALIDER ET PUBLIER SUR L'APPLICATION"}
+                        </span>
                       </button>
                       <button
                         onClick={() => handleRejectPharmacy(item.id)}
-                        className="py-3 px-3.5 rounded-xl bg-red-950/60 hover:bg-red-900 text-red-300 border border-red-500/30 text-xs font-bold transition-all cursor-pointer"
+                        disabled={approvingPendingId === item.id}
+                        className="py-3 px-3.5 rounded-xl bg-red-950/60 hover:bg-red-900 disabled:opacity-60 text-red-300 border border-red-500/30 text-xs font-bold transition-all cursor-pointer"
                         title="Refuser cette souscription"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -1626,21 +1679,34 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                             )}
 
                             {/* Badges officiels du plan EFA GARDE */}
-                            {isPharmacyChatSubscriptionActive(p) && p.plan === 'populaire_annuel' && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-gradient-to-r from-yellow-400 to-yellow-600 text-slate-950 shadow-xs">
-                                👑 POPULAIRE ANNUEL
-                              </span>
-                            )}
-                            {isPharmacyChatSubscriptionActive(p) && p.plan === 'populaire_mensuel' && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-yellow-500 text-slate-950 shadow-xs">
-                                ⭐ POPULAIRE MENSUEL
-                              </span>
-                            )}
-                            {isPharmacyChatSubscriptionActive(p) && (p.plan === 'annual' || p.plan === '60k') && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                                💼 90K ANNUEL
-                              </span>
-                            )}
+                            {isPharmacyChatSubscriptionActive(p) &&
+                              (p.plan === 'populaire_annuel' ||
+                                String(p.subscription_status || '').toUpperCase() === 'STAR_ANNUEL' ||
+                                String(p.subscription_status || '').toUpperCase() === 'STAR_ANNUAL') && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-gradient-to-r from-yellow-400 to-yellow-600 text-slate-950 shadow-xs">
+                                  👑 POPULAIRE ANNUEL
+                                </span>
+                              )}
+                            {isPharmacyChatSubscriptionActive(p) &&
+                              (p.plan === 'populaire_mensuel' ||
+                                String(p.subscription_status || '').toUpperCase() === 'STAR_MENSUEL' ||
+                                String(p.subscription_status || '').toUpperCase() === 'STAR_MONTHLY') && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-yellow-500 text-slate-950 shadow-xs">
+                                  ⭐ POPULAIRE MENSUEL
+                                </span>
+                              )}
+                            {isPharmacyChatSubscriptionActive(p) &&
+                              p.plan !== 'populaire_annuel' &&
+                              p.plan !== 'populaire_mensuel' &&
+                              !p.etoile_doree &&
+                              !p.is_premium &&
+                              (p.plan === 'annual' ||
+                                p.plan === '60k' ||
+                                String(p.subscription_status || '').toUpperCase().startsWith('STANDARD')) && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                                  💼 90K ANNUEL
+                                </span>
+                              )}
                             {p.is_registered && !isPharmacyChatSubscriptionActive(p) && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-700/80 text-slate-300 border border-slate-600">
                                 📝 ENREGISTREMENT 25K (GRIS)

@@ -254,7 +254,7 @@ export const Map: React.FC<MapProps> = ({
       mapPharmacies.find((item) => item.id === pharmaId) ||
       (selectedPharmacy?.id === pharmaId ? selectedPharmacy : undefined);
     if (isOwnPharmacy(target, pharmaId)) {
-      setSelfChatNotice('Vous ne pouvez pas vous écrire à vous-même');
+      setSelfChatNotice('Vous ne pouvez pas vous écrire à vous-même.');
       setTimeout(() => setSelfChatNotice(null), 4000);
       return;
     }
