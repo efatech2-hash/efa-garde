@@ -49,7 +49,6 @@ import {
   setPharmacySubscriptionStatusSuperAdmin,
   isPharmacyChatSubscriptionActive,
 } from '../services/store';
-import { checkRateLimit } from '../utils/security';
 import {
   parseAndValidateAdminJwtStructure,
   verifyAdminTokenWithServer,
@@ -136,6 +135,32 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   const [gatePassword, setGatePassword] = useState('');
   const [showGatePassword, setShowGatePassword] = useState(false);
   const [gateError, setGateError] = useState<string | null>(null);
+  const [isGateSubmitting, setIsGateSubmitting] = useState(false);
+  const [gateLockUntilMs, setGateLockUntilMs] = useState<number | null>(null);
+  const [gateNowMs, setGateNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!gateLockUntilMs) return;
+    const tick = () => {
+      const now = Date.now();
+      if (now >= gateLockUntilMs) {
+        setGateLockUntilMs(null);
+        setGateError((prev) =>
+          prev && prev.includes('Trop de tentatives') ? null : prev
+        );
+        return;
+      }
+      setGateNowMs(now);
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [gateLockUntilMs]);
+
+  const isGateLocked = Boolean(gateLockUntilMs && gateLockUntilMs > gateNowMs);
+  const gateRemainingMinutes = isGateLocked
+    ? Math.max(1, Math.ceil((gateLockUntilMs! - gateNowMs) / 60000))
+    : 0;
 
   // Navigation Onglets Super Admin ('souscriptions' | 'abonnements' | 'pharmacies' | 'messages' | 'signalements' | 'publicites')
   const [activeTab, setActiveTab] = useState<'souscriptions' | 'abonnements' | 'pharmacies' | 'messages' | 'signalements' | 'publicites'>('pharmacies');
@@ -363,17 +388,13 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
 
   const handleGateLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isGateSubmitting) return;
     setGateError(null);
 
     const cleanE = gateEmail.trim().toLowerCase();
     const cleanP = gatePassword.trim();
 
-    const rateCheck = checkRateLimit('superadmin_gate_login', 5, 60 * 1000, 10 * 60 * 1000);
-    if (!rateCheck.allowed) {
-      setGateError(`Portail Super Admin verrouillé contre les attaques de force brute. Réessayez dans ${rateCheck.retryAfterSeconds} secondes.`);
-      return;
-    }
-
+    setIsGateSubmitting(true);
     try {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
@@ -389,6 +410,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
           setGateError('Jeton d’authentification invalide reçu du serveur.');
           return;
         }
+        setGateLockUntilMs(null);
         localStorage.setItem(SUPER_ADMIN_TOKEN_KEY, token);
         localStorage.setItem('is_super_admin', 'true');
         await syncSupabaseAdminSession(cleanE, cleanP);
@@ -399,6 +421,21 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
         return;
       }
 
+      if (res.status === 429 || data?.locked) {
+        const parsedUntil = data?.lockedUntil
+          ? new Date(data.lockedUntil).getTime()
+          : NaN;
+        const retrySecs = Number(data?.retryAfterSeconds || 300);
+        const lockMs = Number.isFinite(parsedUntil)
+          ? parsedUntil
+          : Date.now() + Math.max(1, retrySecs) * 1000;
+        setGateLockUntilMs(lockMs);
+        setGateNowMs(Date.now());
+        setGateError(null);
+        return;
+      }
+
+      setGateLockUntilMs(null);
       setGateError(
         data?.error ||
           'Email ou mot de passe Super Admin invalide. Accès strictement réservé.'
@@ -407,6 +444,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       setGateError(
         "Impossible de joindre le serveur d'authentification Super Admin."
       );
+    } finally {
+      setIsGateSubmitting(false);
     }
   };
 
@@ -899,7 +938,7 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
             </p>
           </div>
 
-          {gateError && (
+          {gateError && !isGateLocked && (
             <div className="p-3.5 rounded-xl bg-red-950/80 border border-red-500/60 text-red-200 text-xs font-semibold flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
               <span>{gateError}</span>
@@ -951,11 +990,24 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
 
             <button
               type="submit"
-              className="w-full min-h-[50px] py-3.5 px-6 rounded-2xl bg-amber-500 hover:bg-amber-400 active:bg-amber-300 text-slate-950 font-black text-sm shadow-xl shadow-amber-500/30 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98"
+              disabled={isGateSubmitting}
+              className="w-full min-h-[50px] py-3.5 px-6 rounded-2xl bg-amber-500 hover:bg-amber-400 active:bg-amber-300 text-slate-950 font-black text-sm shadow-xl shadow-amber-500/30 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98 disabled:opacity-60"
             >
-              <span>Déverrouiller le Super Admin</span>
+              <span>
+                {isGateSubmitting ? 'Vérification...' : 'Déverrouiller le Super Admin'}
+              </span>
               <ChevronRight className="w-4 h-4" />
             </button>
+
+            {isGateLocked && (
+              <p className="text-xs text-red-400 text-center font-semibold pt-0.5">
+                Trop de tentatives, réessayez dans 5 minutes. Il reste {gateRemainingMinutes} min.
+              </p>
+            )}
+
+            <p className="text-[11px] text-slate-400 text-center font-medium">
+              3 tentatives max, blocage 5 min.
+            </p>
           </form>
 
           <div className="pt-2 border-t border-slate-800 text-center">

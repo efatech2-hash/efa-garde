@@ -140,6 +140,205 @@ export default defineConfig(({mode}) => {
       {
         name: 'admin-login-dev-middleware',
         configureServer(server) {
+          const MAX_ATTEMPTS = 3;
+          const LOCK_MS = 5 * 60 * 1000;
+          const g = globalThis as typeof globalThis & {
+            __efaSuperAdminDevAttempts?: Map<
+              string,
+              { attempts: number; lockedUntilMs: number | null; lastAttemptMs: number }
+            >;
+          };
+          const devMem =
+            g.__efaSuperAdminDevAttempts ||
+            new Map<
+              string,
+              { attempts: number; lockedUntilMs: number | null; lastAttemptMs: number }
+            >();
+          g.__efaSuperAdminDevAttempts = devMem;
+
+          const getClientIp = (req: any) => {
+            const xff = req?.headers?.['x-forwarded-for'];
+            const first =
+              typeof (Array.isArray(xff) ? xff[0] : xff) === 'string'
+                ? String(Array.isArray(xff) ? xff[0] : xff)
+                    .split(',')[0]
+                    ?.trim()
+                : '';
+            const realIp =
+              typeof req?.headers?.['x-real-ip'] === 'string'
+                ? req.headers['x-real-ip'].trim()
+                : '';
+            const sockIp =
+              typeof req?.socket?.remoteAddress === 'string'
+                ? req.socket.remoteAddress.trim()
+                : '';
+            return (first || realIp || sockIp || 'unknown').replace(/^::ffff:/i, '') || 'unknown';
+          };
+
+          const getMemKeys = (email: string, ip: string) => {
+            const keys: string[] = [];
+            if (email) keys.push(`email:${email}`);
+            if (ip && ip !== 'unknown') keys.push(`ip:${ip}`);
+            return keys;
+          };
+
+          const callSupaRpc = async (
+            fnName:
+              | 'check_super_admin_lockout'
+              | 'record_super_admin_failed_attempt'
+              | 'reset_super_admin_attempts',
+            email: string,
+            ip: string
+          ) => {
+            const supabaseUrl = String(
+              env.SUPABASE_URL ||
+                env.VITE_SUPABASE_URL ||
+                process.env.SUPABASE_URL ||
+                process.env.VITE_SUPABASE_URL ||
+                ''
+            )
+              .trim()
+              .replace(/\/+$/, '');
+            const supabaseKey = String(
+              env.SUPABASE_SERVICE_ROLE_KEY ||
+                env.SUPABASE_ANON_KEY ||
+                env.VITE_SUPABASE_ANON_KEY ||
+                process.env.SUPABASE_SERVICE_ROLE_KEY ||
+                process.env.SUPABASE_ANON_KEY ||
+                process.env.VITE_SUPABASE_ANON_KEY ||
+                ''
+            ).trim();
+            if (!supabaseUrl || !supabaseKey) return { ok: false };
+            try {
+              const controller = new AbortController();
+              const t = setTimeout(() => controller.abort(), 4000);
+              const resp = await fetch(`${supabaseUrl}/rest/v1/rpc/${fnName}`, {
+                method: 'POST',
+                headers: {
+                  apikey: supabaseKey,
+                  Authorization: `Bearer ${supabaseKey}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ p_email: email, p_ip: ip }),
+                signal: controller.signal,
+              });
+              clearTimeout(t);
+              if (!resp.ok) return { ok: false };
+              if (fnName === 'reset_super_admin_attempts') return { ok: true };
+              const data = await resp.json().catch(() => null);
+              if (!data || typeof data !== 'object') return { ok: false };
+              return { ok: true, data };
+            } catch {
+              return { ok: false };
+            }
+          };
+
+          const normalizeRpc = (data: any) => {
+            const locked = Boolean(data?.locked);
+            const remainingMinutes = locked
+              ? Math.max(1, Number(data?.remaining_minutes || 5))
+              : 0;
+            const retryAfterSeconds = locked
+              ? Math.max(1, Number(data?.retry_after_seconds || remainingMinutes * 60))
+              : 0;
+            const remainingAttempts = locked
+              ? 0
+              : Math.max(0, Number(data?.remaining_attempts ?? MAX_ATTEMPTS));
+            const lockedUntil = data?.locked_until ? String(data.locked_until) : null;
+            return {
+              locked,
+              remainingAttempts,
+              remainingMinutes,
+              retryAfterSeconds,
+              lockedUntil,
+            };
+          };
+
+          const checkMemLock = (email: string, ip: string) => {
+            const nowMs = Date.now();
+            let activeLock: number | null = null;
+            for (const key of getMemKeys(email, ip)) {
+              const entry = devMem.get(key);
+              if (!entry) continue;
+              if (entry.lockedUntilMs && entry.lockedUntilMs > nowMs) {
+                if (!activeLock || entry.lockedUntilMs > activeLock) {
+                  activeLock = entry.lockedUntilMs;
+                }
+              } else if (entry.lockedUntilMs && entry.lockedUntilMs <= nowMs) {
+                entry.lockedUntilMs = null;
+                devMem.set(key, entry);
+              }
+            }
+            if (activeLock && activeLock > nowMs) {
+              const retryAfterSeconds = Math.max(1, Math.ceil((activeLock - nowMs) / 1000));
+              return {
+                locked: true,
+                remainingAttempts: 0,
+                remainingMinutes: Math.max(1, Math.ceil(retryAfterSeconds / 60)),
+                retryAfterSeconds,
+                lockedUntil: new Date(activeLock).toISOString(),
+              };
+            }
+            return {
+              locked: false,
+              remainingAttempts: MAX_ATTEMPTS,
+              remainingMinutes: 0,
+              retryAfterSeconds: 0,
+              lockedUntil: null,
+            };
+          };
+
+          const checkLockout = async (email: string, ip: string) => {
+            const rpc = await callSupaRpc('check_super_admin_lockout', email, ip);
+            if (rpc.ok && rpc.data) return normalizeRpc(rpc.data);
+            return checkMemLock(email, ip);
+          };
+
+          const recordFail = async (email: string, ip: string) => {
+            const rpc = await callSupaRpc('record_super_admin_failed_attempt', email, ip);
+            if (rpc.ok && rpc.data) return normalizeRpc(rpc.data);
+            const cur = checkMemLock(email, ip);
+            if (cur.locked) return cur;
+            const nowMs = Date.now();
+            const keys = getMemKeys(email, ip);
+            let maxAttempts = 0;
+            for (const k of keys) {
+              const c = devMem.get(k)?.attempts || 0;
+              if (c > maxAttempts) maxAttempts = c;
+            }
+            const next = maxAttempts + 1;
+            if (next >= MAX_ATTEMPTS) {
+              const lockUntilMs = nowMs + LOCK_MS;
+              for (const k of keys) {
+                devMem.set(k, { attempts: 0, lockedUntilMs: lockUntilMs, lastAttemptMs: nowMs });
+              }
+              return {
+                locked: true,
+                remainingAttempts: 0,
+                remainingMinutes: 5,
+                retryAfterSeconds: 300,
+                lockedUntil: new Date(lockUntilMs).toISOString(),
+              };
+            }
+            for (const k of keys) {
+              devMem.set(k, { attempts: next, lockedUntilMs: null, lastAttemptMs: nowMs });
+            }
+            return {
+              locked: false,
+              remainingAttempts: Math.max(0, MAX_ATTEMPTS - next),
+              remainingMinutes: 0,
+              retryAfterSeconds: 0,
+              lockedUntil: null,
+            };
+          };
+
+          const resetLock = async (email: string, ip: string) => {
+            for (const k of getMemKeys(email, ip)) {
+              devMem.delete(k);
+            }
+            await callSupaRpc('reset_super_admin_attempts', email, ip);
+          };
+
           server.middlewares.use('/api/admin/login', async (req: any, res: any) => {
             res.setHeader('Content-Type', 'application/json');
             res.setHeader('Access-Control-Allow-Origin', '*');
@@ -252,8 +451,40 @@ export default defineConfig(({mode}) => {
 
             const reqEmail = String(body.email || '').trim().toLowerCase();
             const reqPassword = String(body.password || '').trim();
+            const clientIp = getClientIp(req);
 
-            if (reqEmail && reqPassword && safeEq(reqEmail, expectedEmail) && safeEq(reqPassword, expectedPassword)) {
+            if (!reqEmail || !reqPassword) {
+              res.statusCode = 400;
+              res.end(
+                JSON.stringify({
+                  success: false,
+                  error: 'Email et mot de passe requis.',
+                })
+              );
+              return;
+            }
+
+            // 1. Vérifier AVANT le mot de passe si l'email OU l'IP est bloqué
+            const lockState = await checkLockout(reqEmail, clientIp);
+            if (lockState.locked) {
+              res.statusCode = 429;
+              res.setHeader('Retry-After', String(lockState.retryAfterSeconds));
+              res.end(
+                JSON.stringify({
+                  success: false,
+                  locked: true,
+                  remainingMinutes: lockState.remainingMinutes,
+                  retryAfterSeconds: lockState.retryAfterSeconds,
+                  lockedUntil: lockState.lockedUntil,
+                  error: `Trop de tentatives, réessayez dans 5 minutes. Il reste ${lockState.remainingMinutes} min.`,
+                })
+              );
+              return;
+            }
+
+            if (safeEq(reqEmail, expectedEmail) && safeEq(reqPassword, expectedPassword)) {
+              await resetLock(reqEmail, clientIp);
+
               const now = Math.floor(Date.now() / 1000);
               const header = b64u(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
               const payload = b64u(
@@ -281,13 +512,32 @@ export default defineConfig(({mode}) => {
                 })
               );
             } else {
-              res.statusCode = 401;
-              res.end(
-                JSON.stringify({
-                  success: false,
-                  error: 'Identifiants Super Admin invalides. Accès strictement réservé.',
-                })
-              );
+              const failedState = await recordFail(reqEmail, clientIp);
+              if (failedState.locked) {
+                res.statusCode = 429;
+                res.setHeader('Retry-After', String(failedState.retryAfterSeconds));
+                res.end(
+                  JSON.stringify({
+                    success: false,
+                    locked: true,
+                    remainingMinutes: failedState.remainingMinutes,
+                    retryAfterSeconds: failedState.retryAfterSeconds,
+                    lockedUntil: failedState.lockedUntil,
+                    error: `Trop de tentatives, réessayez dans 5 minutes. Il reste ${failedState.remainingMinutes} min.`,
+                  })
+                );
+              } else {
+                const unit = failedState.remainingAttempts === 1 ? 'tentative' : 'tentatives';
+                res.statusCode = 401;
+                res.end(
+                  JSON.stringify({
+                    success: false,
+                    locked: false,
+                    remainingAttempts: failedState.remainingAttempts,
+                    error: `Mot de passe incorrect. Il vous reste ${failedState.remainingAttempts} ${unit} avant blocage 5 min.`,
+                  })
+                );
+              }
             }
           });
         },
