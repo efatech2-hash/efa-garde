@@ -25,7 +25,7 @@ export const PharmacyCard: React.FC<PharmacyCardProps> = ({
   const canChat = !isSelfPharmacy && canPharmacyUseChat(pharmacy);
   const tier = getPharmacyListTier(pharmacy);
   const isPopulaire = tier === 0;
-  const isVertPaid = tier === 1;
+  const isVertPaid = tier === 1 && isOnline;
   const isTop = false;
   const isPaid = isPopulaire || isVertPaid;
   const itineraireUrl = getGoogleMapsNavigationUrl(
@@ -82,7 +82,7 @@ export const PharmacyCard: React.FC<PharmacyCardProps> = ({
           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold ${
             isOnline
               ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50'
-              : 'bg-red-500/15 text-red-300 border border-red-500/40'
+              : 'bg-slate-700/70 text-slate-300 border border-slate-600'
           }`}
         >
           {isOnline ? (
@@ -92,7 +92,7 @@ export const PharmacyCard: React.FC<PharmacyCardProps> = ({
             </>
           ) : (
             <>
-              <span className="w-2 h-2 rounded-full bg-red-400"></span>
+              <span className="w-2 h-2 rounded-full bg-slate-400"></span>
               Fermé
             </>
           )}

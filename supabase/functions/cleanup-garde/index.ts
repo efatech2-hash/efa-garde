@@ -71,7 +71,7 @@ Deno.serve(async (req) => {
 
     // 2. Suppression auto 24h photos & ordonnances dans storage.objects
     // SQL: DELETE FROM storage.objects WHERE bucket_id='garde-ordonnances' AND created_at < NOW() - INTERVAL '24 hours'
-    const targetBuckets = ['garde-ordonnances', 'garde-photo', 'chat-media']
+    const targetBuckets = ['chat-images', 'garde-ordonnances', 'garde-photo', 'chat-media']
     for (const bucketId of targetBuckets) {
       try {
         const { data: files, error: listErr } = await supabase.storage

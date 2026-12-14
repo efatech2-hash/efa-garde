@@ -166,8 +166,11 @@ const FORBIDDEN_EXTENSIONS = [
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
+  'image/jpg',
   'image/png',
   'image/webp',
+  'image/heic',
+  'image/heif',
   'audio/webm',
   'audio/ogg',
   'audio/mp4',
@@ -182,22 +185,36 @@ export interface FileValidationResult {
 
 export function validateUploadedFile(
   file: File | Blob,
-  maxSizeBytes: number = 1024 * 1024 // 1 Mo max
+  maxSizeBytes: number = 5 * 1024 * 1024 // 5 Mo max (5242880 bytes)
 ): FileValidationResult {
+  const mime = (file.type || '').toLowerCase().trim();
+  if (mime.startsWith('video/')) {
+    return {
+      isValid: false,
+      error: 'Vidéos non autorisées, envoyez uniquement une photo.',
+    };
+  }
+
   // 1. Taille
   if (file.size > maxSizeBytes) {
-    const maxMb = (maxSizeBytes / (1024 * 1024)).toFixed(1);
-    return { isValid: false, error: `Fichier trop volumineux. La taille maximale est de ${maxMb} Mo.` };
+    const maxMb = Math.round(maxSizeBytes / (1024 * 1024));
+    return {
+      isValid: false,
+      error:
+        maxMb === 5
+          ? 'Image trop lourde, choisissez une photo de moins de 5 Mo.'
+          : `Fichier trop volumineux. La taille maximale est de ${maxMb} Mo.`,
+    };
   }
   if (file.size === 0) {
     return { isValid: false, error: 'Fichier vide non autorisé.' };
   }
 
   // 2. Type MIME
-  if (file.type && !ALLOWED_MIME_TYPES.has(file.type.toLowerCase())) {
+  if (mime && !ALLOWED_MIME_TYPES.has(mime)) {
     return {
       isValid: false,
-      error: `Type de fichier non autorisé (${file.type}). Formats acceptés : WebP, JPEG, PNG, PDF, Audio.`,
+      error: `Type de fichier non autorisé (${file.type}). Formats acceptés : JPEG, PNG, WebP, HEIC.`,
     };
   }
 

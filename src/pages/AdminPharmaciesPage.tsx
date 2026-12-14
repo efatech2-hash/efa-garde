@@ -225,11 +225,13 @@ export const AdminPharmaciesPage: React.FC<AdminPharmaciesPageProps> = ({
 
             <div className="grid grid-cols-1 gap-4">
               {allPharmacies.map((pharma) => {
+                const isActiveSub = isPharmacyChatSubscriptionActive(pharma);
                 const isPop =
-                  pharma.subscription_plan === 'premium' ||
-                  pharma.plan === 'populaire_mensuel' ||
-                  pharma.plan === 'populaire_annuel' ||
-                  Boolean(pharma.etoile_doree);
+                  isActiveSub &&
+                  (pharma.subscription_plan === 'premium' ||
+                    pharma.plan === 'populaire_mensuel' ||
+                    pharma.plan === 'populaire_annuel' ||
+                    Boolean(pharma.etoile_doree));
 
                 const rawEnd = pharma.subscription_end_at || pharma.subscription_end;
                 const daysLeft = rawEnd
@@ -253,9 +255,13 @@ export const AdminPharmaciesPage: React.FC<AdminPharmaciesPageProps> = ({
                               <Star className="w-3 h-3 fill-slate-950" />
                               PLAN STAR
                             </span>
-                          ) : (
+                          ) : isActiveSub ? (
                             <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
                               STANDARD
+                            </span>
+                          ) : (
+                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-slate-800 text-slate-300 border border-slate-700">
+                              AFFICHAGE SIMPLE
                             </span>
                           )}
 

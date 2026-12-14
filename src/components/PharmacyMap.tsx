@@ -84,12 +84,7 @@ export const PharmacyMap: React.FC<PharmacyMapProps> = ({
             const lng = Number.isFinite(parsedLng) && parsedLng !== 0 ? parsedLng : 1.2228;
             const isActive = p.is_active !== false;
             const hasActiveGarde = planning.ok && planning.activeIds.has(p.id);
-            const hasAnyPlanning = planning.ok && planning.plannedIds.has(p.id);
-            const isGarde = hasActiveGarde
-              ? true
-              : hasAnyPlanning
-              ? false
-              : Boolean(p.is_garde ?? p.is_online);
+            const isGarde = Boolean(p.is_garde ?? p.is_online) || hasActiveGarde;
             const { mot_de_passe: _omitPass, piece_url: _omitDoc, ...safeRow } = p;
             return {
               ...safeRow,
@@ -216,13 +211,13 @@ export const PharmacyMap: React.FC<PharmacyMapProps> = ({
           </span>
           <span class="absolute -inset-1.5 rounded-full bg-yellow-400/50 marker-pulse -z-10"></span>
         `;
-      } else if (tier === 1) {
-        // VERT (Abonnement normal payé 90.000F/an + ACTIVE)
+      } else if (tier === 1 && isGarde) {
+        // VERT (Abonnement Standard 90.000F/an + DE GARDE = true)
         bgClass =
           'bg-emerald-500 border-emerald-300 text-white shadow-lg shadow-emerald-500/50';
         ringHtml = `<span class="absolute -inset-1 rounded-full bg-emerald-400/35 marker-pulse -z-10"></span>`;
       } else {
-        // GRIS (25.000F AFFICHAGE SIMPLE ou sans abonnement : en bas de liste)
+        // GRIS (Standard hors garde, ou 25.000F AFFICHAGE SIMPLE / expiré)
         bgClass = 'bg-slate-600 border-slate-400 text-slate-200 opacity-95';
       }
 

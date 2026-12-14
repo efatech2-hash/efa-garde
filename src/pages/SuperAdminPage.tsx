@@ -655,6 +655,9 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       is_registered: true,
       is_active: true,
       is_verified: true,
+      is_premium: false,
+      etoile_doree: false,
+      subscription_plan: 'basic',
       plan: 'register',
       subscription_status: 'AFFICHAGE_SIMPLE',
       prix: 25000,
@@ -735,7 +738,17 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     try {
       const client = getSupabaseClient();
       if (client) {
-        await client.from('pharmacies').update(updates).eq('id', p.id);
+        const { error } = await client.from('pharmacies').update(updates).eq('id', p.id);
+        if (error) {
+          await client
+            .from('pharmacies')
+            .update({
+              is_active: true,
+              subscription_status: 'ACTIVE',
+              subscription_end_at: newEnd.toISOString(),
+            })
+            .eq('id', p.id);
+        }
       }
     } catch (err) {
       console.warn('Supabase update warning:', err);
@@ -1613,22 +1626,22 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                             )}
 
                             {/* Badges officiels du plan EFA GARDE */}
-                            {p.plan === 'populaire_annuel' && (
+                            {isPharmacyChatSubscriptionActive(p) && p.plan === 'populaire_annuel' && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-gradient-to-r from-yellow-400 to-yellow-600 text-slate-950 shadow-xs">
                                 👑 POPULAIRE ANNUEL
                               </span>
                             )}
-                            {p.plan === 'populaire_mensuel' && (
+                            {isPharmacyChatSubscriptionActive(p) && p.plan === 'populaire_mensuel' && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-yellow-500 text-slate-950 shadow-xs">
                                 ⭐ POPULAIRE MENSUEL
                               </span>
                             )}
-                            {(p.plan === 'annual' || p.plan === '60k') && (
+                            {isPharmacyChatSubscriptionActive(p) && (p.plan === 'annual' || p.plan === '60k') && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
                                 💼 90K ANNUEL
                               </span>
                             )}
-                            {p.is_registered && (
+                            {p.is_registered && !isPharmacyChatSubscriptionActive(p) && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-700/80 text-slate-300 border border-slate-600">
                                 📝 ENREGISTREMENT 25K (GRIS)
                               </span>

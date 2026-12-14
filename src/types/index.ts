@@ -8,7 +8,19 @@ export type PlanType =
   | 'populaire_annuel';
 
 export type SubscriptionPlan = 'basic' | 'premium';
-export type SubscriptionStatus = 'AFFICHAGE_SIMPLE' | 'ACTIVE' | 'active' | 'inactive' | 'expired';
+export type SubscriptionStatus =
+  | 'AFFICHAGE_SIMPLE'
+  | 'ACTIVE'
+  | 'active'
+  | 'inactive'
+  | 'expired'
+  | 'STAR_MENSUEL'
+  | 'STAR_ANNUEL'
+  | 'star_monthly'
+  | 'star_annual'
+  | 'STANDARD'
+  | 'standard_annual'
+  | 'STANDARD_1AN';
 
 export interface Pharmacie {
   id: string;
@@ -32,6 +44,7 @@ export interface Pharmacie {
   subscription_end_at?: string;
   subscription_days_left?: number;
   subscription_end?: string;
+  subscription_end_date?: string;
   is_premium?: boolean;
   etoile_doree?: boolean;
   position?: number;

@@ -207,11 +207,12 @@ export const Map: React.FC<MapProps> = ({
     });
 
     // Pour la liste :
-    // - PLAN STAR (tier 0) : TOUJOURS VISIBLE même si is_garde=false, toujours en tête
-    // - VERT (tier 1) : visible SEULEMENT si is_garde=true, au milieu
-    // - GRIS (tier 2) : visible SEULEMENT si is_garde=true, en bas
+    // 1. JAUNE (Star Mensuel + Star Annuel, tier 0) : toujours en tête même si is_garde=false
+    // 2. STANDARD 90.000F (tier 1) : en 2ème position (VERT si is_garde=true, GRIS si is_garde=false)
+    // 3. SIMPLE 25.000F / Expiré (tier 2) : GRIS en bas de liste
     const forList = withDistance
       .filter((p) => {
+        if (!onlyOnline) return true;
         const tier = getPharmacyListTier(p);
         if (tier === 0) return true;
         return Boolean(p.is_garde ?? p.is_online);
@@ -220,7 +221,7 @@ export const Map: React.FC<MapProps> = ({
         const tierA = getPharmacyListTier(a);
         const tierB = getPharmacyListTier(b);
 
-        // Hiérarchie stricte : Jaunes (0) > Verts (1) > Gris (2)
+        // Hiérarchie stricte : Jaunes (0) > Standard (1) > Gris Simple/Expiré (2)
         if (tierA !== tierB) return tierA - tierB;
 
         if (tierA === 0) {
@@ -229,6 +230,12 @@ export const Map: React.FC<MapProps> = ({
           if (posA !== posB) return posA - posB;
           if (a.etoile_doree && !b.etoile_doree) return -1;
           if (!a.etoile_doree && b.etoile_doree) return 1;
+        }
+
+        if (tierA === 1) {
+          const gardeA = Boolean(a.is_garde ?? a.is_online) ? 0 : 1;
+          const gardeB = Boolean(b.is_garde ?? b.is_online) ? 0 : 1;
+          if (gardeA !== gardeB) return gardeA - gardeB;
         }
 
         if (userLocation && a.distanceKm !== undefined && b.distanceKm !== undefined) {
@@ -424,8 +431,9 @@ export const Map: React.FC<MapProps> = ({
             {listedPharmacies.map((p, index) => {
               const isSelected = selectedPharmacy?.id === p.id;
               const tier = getPharmacyListTier(p);
+              const isGardeCard = Boolean(p.is_garde ?? p.is_online);
               const isPlanStar = tier === 0;
-              const isVertPaid = tier === 1;
+              const isVertPaid = tier === 1 && isGardeCard;
               const isClosest = userLocation && index === 0;
               const isSelfPharmacy = isOwnPharmacy(p, p.id);
 
@@ -497,12 +505,12 @@ export const Map: React.FC<MapProps> = ({
                           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold shrink-0 ${
                             isGarde
                               ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                              : 'bg-red-500/15 text-red-300 border border-red-500/40'
+                              : 'bg-slate-700/70 text-slate-300 border border-slate-600'
                           }`}
                         >
                           <span
                             className={`w-1.5 h-1.5 rounded-full ${
-                              isGarde ? 'bg-emerald-400 animate-pulse' : 'bg-red-400'
+                              isGarde ? 'bg-emerald-400 animate-pulse' : 'bg-slate-400'
                             }`}
                           />
                           {isGarde ? 'DE GARDE' : 'Fermé'}

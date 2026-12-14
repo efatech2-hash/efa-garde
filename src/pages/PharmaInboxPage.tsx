@@ -527,21 +527,15 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
     if (!files || files.length === 0) return;
     const file = files[0];
 
-    // 1. Refus strict si > 1 Mo
-    if (file.size > 1024 * 1024) {
-      alert('Fichier supérieur à 1 Mo refusé. Veuillez sélectionner une photo de moins de 1 Mo.');
-      e.target.value = '';
-      return;
-    }
-
     try {
-      // 2. Compression auto côté client à max 500 Ko / 1024px au format WebP
+      // 1. Validation stricte (JPEG/PNG/WebP/HEIC uniquement, refus vidéos & > 5 Mo)
+      // 2. Compression auto côté client à max 1200px / qualité 0.75 (~1.5 Mo max)
       const processedFile = await compressChatImage(file);
       const previewUrl = URL.createObjectURL(processedFile);
       setPendingPhoto({ file: processedFile, previewUrl, caption: '' });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Erreur compression photo';
-      alert(msg);
+      showToast(msg);
     } finally {
       e.target.value = '';
     }
@@ -1154,14 +1148,14 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
                     <input
                       type="file"
                       ref={fileInputRef}
-                      accept="image/*"
+                      accept="image/jpeg,image/png,image/webp,image/heic"
                       onChange={handleFileSelected}
                       className="hidden"
                     />
                     <input
                       type="file"
                       ref={cameraInputRef}
-                      accept="image/*"
+                      accept="image/jpeg,image/png,image/webp,image/heic"
                       capture="environment"
                       onChange={handleFileSelected}
                       className="hidden"

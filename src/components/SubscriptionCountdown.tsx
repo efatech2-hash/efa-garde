@@ -129,30 +129,46 @@ export const SubscriptionCountdown: React.FC<SubscriptionCountdownProps> = ({
     return () => clearInterval(timer);
   }, [currentPharma.subscription_end_at, currentPharma.subscription_end]);
 
-  const rawEnd = currentPharma.subscription_end_at || currentPharma.subscription_end;
+  const rawEnd =
+    currentPharma.subscription_end_at ||
+    currentPharma.subscription_end ||
+    currentPharma.subscription_end_date;
+  const subUpper = String(currentPharma.subscription_status || '').trim().toUpperCase();
+  const isUrgentRenew = daysLeft !== null && daysLeft < 7 && daysLeft >= 0;
+  const isExpired = daysLeft !== null && daysLeft <= 0;
   const isPop =
-    currentPharma.subscription_plan === 'premium' ||
-    currentPharma.plan === 'populaire_mensuel' ||
-    currentPharma.plan === 'populaire_annuel' ||
-    currentPharma.plan === 'top' ||
-    Boolean(currentPharma.etoile_doree) ||
-    Boolean(currentPharma.is_premium);
+    !isExpired &&
+    subUpper !== 'AFFICHAGE_SIMPLE' &&
+    subUpper !== 'EXPIRED' &&
+    subUpper !== 'INACTIVE' &&
+    (subUpper === 'STAR_MENSUEL' ||
+      subUpper === 'STAR_ANNUEL' ||
+      subUpper === 'STAR_MONTHLY' ||
+      subUpper === 'STAR_ANNUAL' ||
+      currentPharma.subscription_plan === 'premium' ||
+      currentPharma.plan === 'populaire_mensuel' ||
+      currentPharma.plan === 'populaire_annuel' ||
+      currentPharma.plan === 'top' ||
+      Boolean(currentPharma.etoile_doree) ||
+      Boolean(currentPharma.is_premium));
 
   const planBadgeText =
-    currentPharma.plan === 'populaire_annuel'
+    currentPharma.plan === 'populaire_annuel' || subUpper === 'STAR_ANNUEL' || subUpper === 'STAR_ANNUAL'
       ? 'PLAN STAR - ANNUEL 140.000F'
-      : currentPharma.plan === 'populaire_mensuel'
+      : currentPharma.plan === 'populaire_mensuel' || subUpper === 'STAR_MENSUEL' || subUpper === 'STAR_MONTHLY'
       ? 'PLAN STAR - 15.000F/mois'
       : currentPharma.subscription_plan === 'premium'
       ? 'PLAN STAR'
-      : currentPharma.plan === 'annual' || currentPharma.plan === '60k' || currentPharma.subscription_plan === 'basic'
+      : currentPharma.plan === 'annual' ||
+        currentPharma.plan === '60k' ||
+        currentPharma.subscription_plan === 'basic' ||
+        subUpper === 'STANDARD' ||
+        subUpper === 'STANDARD_1AN' ||
+        subUpper === 'STANDARD_ANNUAL'
       ? 'STANDARD - 90.000F/an'
       : currentPharma.is_registered
       ? 'ENREGISTREMENT - 25.000F'
       : 'PLAN BASE';
-
-  const isUrgentRenew = daysLeft !== null && daysLeft < 7 && daysLeft >= 0;
-  const isExpired = daysLeft !== null && daysLeft <= 0;
 
   // Calcul pour la barre de progression
   const totalDays = (() => {

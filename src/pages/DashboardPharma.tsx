@@ -560,20 +560,25 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
                 <span className="text-xs uppercase font-extrabold text-slate-400">
                   Visibilité Officine Lomé
                 </span>
-                {currentPharma.plan === 'populaire_annuel' ? (
+                {isPharmacyChatSubscriptionActive(currentPharma) &&
+                currentPharma.plan === 'populaire_annuel' ? (
                   <span className="px-2.5 py-1 rounded-full text-xs font-black bg-gradient-to-r from-yellow-400 to-amber-500 text-slate-950 flex items-center gap-1 shadow-sm">
                     <Star className="w-3 h-3 fill-slate-950 text-slate-950" />
                     POPULAIRE • 140.000F/an
                   </span>
-                ) : currentPharma.plan === 'populaire_mensuel' ||
-                  currentPharma.plan === 'top' ||
-                  Boolean(currentPharma.etoile_doree) ||
-                  Boolean(currentPharma.is_premium) ? (
+                ) : isPharmacyChatSubscriptionActive(currentPharma) &&
+                  (currentPharma.plan === 'populaire_mensuel' ||
+                    currentPharma.plan === 'top' ||
+                    Boolean(currentPharma.etoile_doree) ||
+                    Boolean(currentPharma.is_premium)) ? (
                   <span className="px-2.5 py-1 rounded-full text-xs font-black bg-yellow-400 text-slate-950 flex items-center gap-1 shadow-sm">
                     <Star className="w-3 h-3 fill-slate-950 text-slate-950" />
                     POPULAIRE • 15.000F/mois
                   </span>
-                ) : currentPharma.plan === 'annual' || currentPharma.plan === '60k' ? (
+                ) : isPharmacyChatSubscriptionActive(currentPharma) &&
+                  (currentPharma.plan === 'annual' ||
+                    currentPharma.plan === '60k' ||
+                    currentPharma.subscription_plan === 'basic') ? (
                   <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                     Standard 90.000F/an
                   </span>
@@ -592,11 +597,12 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
                 <span>Mon Abonnement EFA GARDE</span>
               </h3>
               {/* Si POPULAIRE : afficher icône dorée + texte tête de liste */}
-              {(currentPharma.plan === 'populaire_mensuel' ||
-                currentPharma.plan === 'populaire_annuel' ||
-                currentPharma.plan === 'top' ||
-                Boolean(currentPharma.etoile_doree) ||
-                Boolean(currentPharma.is_premium)) && (
+              {isPharmacyChatSubscriptionActive(currentPharma) &&
+                (currentPharma.plan === 'populaire_mensuel' ||
+                  currentPharma.plan === 'populaire_annuel' ||
+                  currentPharma.plan === 'top' ||
+                  Boolean(currentPharma.etoile_doree) ||
+                  Boolean(currentPharma.is_premium)) && (
                 <div className="mt-2.5 p-2.5 rounded-2xl bg-amber-400/15 border border-amber-400/40 flex items-center gap-2 text-amber-300 font-extrabold text-xs shadow-inner">
                   <span className="text-base">⭐</span>
                   <span>Votre pharmacie est en TÊTE DE LISTE à Lomé</span>
@@ -604,13 +610,17 @@ export const DashboardPharma: React.FC<DashboardPharmaProps> = ({
               )}
 
               <p className="text-xs sm:text-sm text-slate-300 mt-2 leading-relaxed">
-                {currentPharma.plan === 'populaire_mensuel' ||
-                currentPharma.plan === 'populaire_annuel' ||
-                currentPharma.plan === 'top' ||
-                Boolean(currentPharma.etoile_doree)
+                {isPharmacyChatSubscriptionActive(currentPharma) &&
+                (currentPharma.plan === 'populaire_mensuel' ||
+                  currentPharma.plan === 'populaire_annuel' ||
+                  currentPharma.plan === 'top' ||
+                  Boolean(currentPharma.etoile_doree))
                   ? 'Votre pharmacie est affichée avec une étoile dorée et en 1ère position absolue.'
-                  : currentPharma.plan === 'annual' || currentPharma.plan === '60k'
-                  ? 'Votre pharmacie apparaît avec un marqueur VERT vif de garde et priorité standard.'
+                  : isPharmacyChatSubscriptionActive(currentPharma) &&
+                    (currentPharma.plan === 'annual' ||
+                      currentPharma.plan === '60k' ||
+                      currentPharma.subscription_plan === 'basic')
+                  ? 'Votre pharmacie apparaît avec un marqueur VERT dès que de garde et priorité standard.'
                   : 'Passez au plan POPULAIRE pour garantir la première place et doubler vos clients.'}
               </p>
             </div>

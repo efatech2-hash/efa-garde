@@ -327,8 +327,49 @@ export function purgeDemoData(): void {
   );
 }
 
+export function isSubscriptionExpired(
+  p: Partial<Pharmacie> | null | undefined
+): boolean {
+  if (!p) return false;
+  const rawEnd =
+    p.subscription_end_at || p.subscription_end || p.subscription_end_date;
+  if (rawEnd) {
+    const endMs = new Date(rawEnd).getTime();
+    if (Number.isFinite(endMs) && endMs <= Date.now()) {
+      return true;
+    }
+  }
+  if (
+    typeof p.subscription_days_left === 'number' &&
+    p.subscription_days_left <= 0 &&
+    Boolean(rawEnd)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isExplicitStarStatus(subUpper: string): boolean {
+  return (
+    subUpper === 'STAR_MENSUEL' ||
+    subUpper === 'STAR_ANNUEL' ||
+    subUpper === 'STAR_MONTHLY' ||
+    subUpper === 'STAR_ANNUAL'
+  );
+}
+
+function isExplicitStandardStatus(subUpper: string): boolean {
+  return (
+    subUpper === 'STANDARD' ||
+    subUpper === 'STANDARD_ANNUAL' ||
+    subUpper === 'STANDARD_1AN'
+  );
+}
+
 export function getPharmacyListTier(p: Partial<Pharmacie> | null | undefined): 0 | 1 | 2 {
   if (!p) return 2;
+  if (isSubscriptionExpired(p)) return 2;
+
   const planStr = String(p.plan || '').toLowerCase();
   const subPlanStr = String(p.subscription_plan || '').toLowerCase();
   const subUpper = String(p.subscription_status || '').trim().toUpperCase();
@@ -337,70 +378,65 @@ export function getPharmacyListTier(p: Partial<Pharmacie> | null | undefined): 0
     subUpper === 'EXPIRED' ||
     subUpper === 'INACTIVE';
 
-  // 0 = JAUNE (PLAN STAR mensuel 15.000F + PLAN STAR annuel 140.000F)
+  if (isSimpleOrExpired) return 2;
+
+  // 0 = JAUNE (STAR MENSUEL 15.000F + STAR ANNUEL 140.000F) -> en tête même si PAS de garde
   const isStarYellow = Boolean(
-    !isSimpleOrExpired &&
-      (p.etoile_doree ||
-        p.is_premium ||
-        subPlanStr === 'premium' ||
-        planStr === 'populaire_mensuel' ||
-        planStr === 'populaire_annuel' ||
-        planStr.includes('star') ||
-        planStr === 'top')
+    isExplicitStarStatus(subUpper) ||
+      p.etoile_doree ||
+      p.is_premium ||
+      subPlanStr === 'premium' ||
+      planStr === 'populaire_mensuel' ||
+      planStr === 'populaire_annuel' ||
+      planStr.includes('star') ||
+      planStr.includes('populaire') ||
+      planStr === 'top'
   );
   if (isStarYellow) return 0;
 
-  // 1 = VERT (Abonnement normal payé : 90.000F/an ou abonnement ACTIVE hors 25.000F)
+  // 1 = STANDARD 90.000F (2ème position sous les Jaunes : VERT si de garde, GRIS si hors garde, AVEC tchat)
   const is25kOnlyPlan =
     planStr === 'register' ||
+    planStr === 'free' ||
     planStr.includes('enregistrement') ||
     planStr.includes('25k');
   const hasNormalPaidPlan =
+    isExplicitStandardStatus(subUpper) ||
     planStr === 'annual' ||
     planStr === '60k' ||
     planStr === '90k' ||
+    subPlanStr === 'basic' ||
     planStr.includes('annuel') ||
     planStr.includes('annual') ||
     planStr.includes('standard');
-  const isPaidGreen = Boolean(
-    !isSimpleOrExpired &&
-      (hasNormalPaidPlan || (subUpper === 'ACTIVE' && !is25kOnlyPlan))
+  const isPaidStandard = Boolean(
+    hasNormalPaidPlan || (subUpper === 'ACTIVE' && !is25kOnlyPlan)
   );
-  if (isPaidGreen) return 1;
+  if (isPaidStandard) return 1;
 
-  // 2 = GRIS (25.000F AFFICHAGE SIMPLE ou gratuit : en bas de liste, sans tchat/photos)
+  // 2 = GRIS (25.000F AFFICHAGE SIMPLE, gratuit ou expiré : en bas de liste, sans tchat)
   return 2;
 }
 
 /**
  * Règle Abonnement Chat / Réception Photos :
- * - Par défaut toute nouvelle pharmacie est en `subscription_status = 'AFFICHAGE_SIMPLE'`.
- * - Seul le Super Admin peut passer manuellement une pharmacie en `subscription_status = 'ACTIVE'`.
- * - Tant que `subscription_status !== 'ACTIVE'`, le chat et l'envoi de photos sont bloqués.
+ * - Simple 25.000F (`AFFICHAGE_SIMPLE`) ou expiré : chat et photos bloqués.
+ * - Star (Mensuel / Annuel) ou Standard 90.000F non expiré : chat et photos autorisés.
  */
 export function isPharmacyChatSubscriptionActive(
   p: Partial<Pharmacie> | null | undefined
 ): boolean {
   if (!p) return false;
   if (p.is_active === false) return false;
+  if (isSubscriptionExpired(p)) return false;
 
   const subStatus = String(p.subscription_status || '').trim().toUpperCase();
-  if (subStatus !== 'ACTIVE') {
-    return false;
-  }
+  const isAllowedActiveStatus =
+    subStatus === 'ACTIVE' ||
+    isExplicitStarStatus(subStatus) ||
+    isExplicitStandardStatus(subStatus);
 
-  const rawEnd = p.subscription_end_at || p.subscription_end;
-  if (rawEnd) {
-    const endMs = new Date(rawEnd).getTime();
-    if (Number.isFinite(endMs) && endMs <= Date.now()) {
-      return false;
-    }
-  }
-  if (
-    typeof p.subscription_days_left === 'number' &&
-    p.subscription_days_left <= 0 &&
-    rawEnd
-  ) {
+  if (!isAllowedActiveStatus) {
     return false;
   }
 
@@ -409,16 +445,13 @@ export function isPharmacyChatSubscriptionActive(
 
 /**
  * Règle Chat Client :
- * - La pharmacie doit être active (`is_active !== false`), de garde (`is_garde`),
- *   ET avoir un abonnement validé `subscription_status === 'ACTIVE'` par le Super Admin.
+ * - La pharmacie doit être active (`is_active !== false`) et avoir un abonnement Star ou Standard valide (non expiré).
  */
 export function canPharmacyUseChat(
   p: Partial<Pharmacie> | null | undefined
 ): boolean {
   if (!p) return false;
   if (p.is_active === false) return false;
-  const isGarde = Boolean(p.is_garde ?? p.is_online);
-  if (!isGarde) return false;
 
   return isPharmacyChatSubscriptionActive(p);
 }
@@ -428,7 +461,7 @@ export function sortPharmaciesPriority(list: Pharmacie[]): Pharmacie[] {
     const tierA = getPharmacyListTier(a);
     const tierB = getPharmacyListTier(b);
 
-    // 1. Hiérarchie stricte : Jaunes (0) > Verts (1) > Gris (2)
+    // 1. Hiérarchie stricte : Jaunes (0) > Standard (1) > Gris Simple/Expiré (2)
     if (tierA !== tierB) return tierA - tierB;
 
     // 2. Pour PLAN STAR : position (asc) puis etoile_doree
@@ -440,7 +473,14 @@ export function sortPharmaciesPriority(list: Pharmacie[]): Pharmacie[] {
       if (!a.etoile_doree && b.etoile_doree) return 1;
     }
 
-    // 3. Ordre alphabétique
+    // 3. Pour STANDARD (tier 1) : celles DE GARDE d'abord, puis hors garde
+    if (tierA === 1) {
+      const gardeA = Boolean(a.is_garde ?? a.is_online) ? 0 : 1;
+      const gardeB = Boolean(b.is_garde ?? b.is_online) ? 0 : 1;
+      if (gardeA !== gardeB) return gardeA - gardeB;
+    }
+
+    // 4. Ordre alphabétique
     return (a.nom || '').localeCompare(b.nom || '');
   });
 }
@@ -541,8 +581,20 @@ function isPaidGreenPlanName(plan?: string | null): boolean {
 }
 
 function normalizeSubscriptionStatus(raw: unknown): SubscriptionStatus {
-  const s = String(raw || '').trim().toUpperCase();
+  const trimmed = String(raw || '').trim();
+  const s = trimmed.toUpperCase();
   if (s === 'ACTIVE') return 'ACTIVE';
+  if (
+    s === 'STAR_MENSUEL' ||
+    s === 'STAR_ANNUEL' ||
+    s === 'STAR_MONTHLY' ||
+    s === 'STAR_ANNUAL' ||
+    s === 'STANDARD' ||
+    s === 'STANDARD_ANNUAL' ||
+    s === 'STANDARD_1AN'
+  ) {
+    return trimmed as SubscriptionStatus;
+  }
   if (s === 'EXPIRED') return 'expired';
   return 'AFFICHAGE_SIMPLE';
 }
@@ -568,6 +620,7 @@ function normalizePharmacyRow(p: any): Pharmacie {
     longitude: p.longitude ?? lng,
     plan: p.plan || 'free',
     subscription_status: normalizeSubscriptionStatus(p.subscription_status),
+    subscription_end_at: p.subscription_end_at || p.subscription_end_date || p.subscription_end,
     is_garde: isGarde,
     is_online: isGarde,
     is_verified: Boolean(p.is_verified),
@@ -611,12 +664,12 @@ function applyAbonnementsToPharmacies(
 
     if (matches.length === 0) {
       const hasOnlyExpiredAbn = expiredAbns.some(matchesTarget);
-      const rawEnd = p.subscription_end_at || p.subscription_end;
-      const hasExpiredPharmaDate =
-        Boolean(rawEnd) &&
-        Number.isFinite(new Date(rawEnd as string).getTime()) &&
-        new Date(rawEnd as string).getTime() <= nowMs;
-      if (hasOnlyExpiredAbn || hasExpiredPharmaDate) {
+      const rawEnd = p.subscription_end_at || p.subscription_end || p.subscription_end_date;
+      const endMs = rawEnd ? new Date(rawEnd as string).getTime() : NaN;
+      const hasFuturePharmaDate = Number.isFinite(endMs) && endMs > nowMs;
+      const hasExpiredPharmaDate = Number.isFinite(endMs) && endMs <= nowMs;
+
+      if (hasExpiredPharmaDate || (!hasFuturePharmaDate && hasOnlyExpiredAbn)) {
         return {
           ...p,
           subscription_status: 'expired',
@@ -630,21 +683,20 @@ function applyAbonnementsToPharmacies(
       };
     }
 
-    // Important : `pharmacies.subscription_status` (contrôlé manuellement par le Super Admin)
-    // prime toujours : un compte en AFFICHAGE_SIMPLE ne bascule jamais automatiquement en ACTIVE
-    // juste parce qu'il a payé l'enregistrement 25.000F ou si le Super Admin l'a remis en AFFICHAGE_SIMPLE.
     const starMatch = matches.find((a) => isStarPlanName(a.plan));
     if (starMatch) {
+      const lowerStarPlan = (starMatch.plan || '').toLowerCase();
       return {
         ...p,
-        plan: starMatch.plan?.toLowerCase().includes('annuel')
-          ? 'populaire_annuel'
-          : 'populaire_mensuel',
+        plan:
+          lowerStarPlan.includes('annuel') || lowerStarPlan.includes('annual')
+            ? 'populaire_annuel'
+            : 'populaire_mensuel',
         etoile_doree: true,
         is_premium: true,
         subscription_plan: 'premium',
         subscription_status: currentStatus,
-        subscription_end_at: starMatch.expire_le || p.subscription_end_at,
+        subscription_end_at: p.subscription_end_at || starMatch.expire_le,
       };
     }
 
@@ -793,12 +845,7 @@ function applyGardePlanningToPharmacies(
   if (!planning.ok) return list;
   return list.map((p) => {
     const hasActiveGarde = planning.activeIds.has(p.id);
-    const hasAnyPlanning = planning.plannedIds.has(p.id);
-    const isGarde = hasActiveGarde
-      ? true
-      : hasAnyPlanning
-      ? false
-      : Boolean(p.is_garde);
+    const isGarde = Boolean(p.is_garde ?? p.is_online) || hasActiveGarde;
     return {
       ...p,
       is_garde: isGarde,
@@ -952,12 +999,14 @@ export async function fetchApprovedPharmacies(): Promise<Pharmacie[]> {
 }
 
 export function loadApprovedPharmacies(): Pharmacie[] {
-  return memoryPharmacies.filter((p) => {
-    if (isDemoPharmacy(p)) return false;
-    if (p.is_pending) return false;
-    if (p.is_active === false) return false;
-    return true;
-  });
+  return sortPharmaciesPriority(
+    memoryPharmacies.filter((p) => {
+      if (isDemoPharmacy(p)) return false;
+      if (p.is_pending) return false;
+      if (p.is_active === false) return false;
+      return true;
+    })
+  );
 }
 
 export function loadAllPharmaciesWithPending(): Pharmacie[] {
@@ -2065,26 +2114,73 @@ export async function activateSubscriptionInDB(
   try {
     const client = getSupabaseClient();
     if (client && isValidUuid(pharmacyId)) {
-      const { error: phErr } = await client
-        .from('pharmacies')
-        .update(updates)
-        .eq('id', pharmacyId);
+      const protectedCols = new Set([
+        'is_active',
+        'subscription_status',
+        'subscription_plan',
+        'plan',
+        'subscription_start_at',
+        'subscription_end_at',
+        'is_premium',
+        'etoile_doree',
+      ]);
+      const updatePayload: Record<string, any> = { ...updates };
+      Object.keys(updatePayload).forEach((k) => {
+        if (updatePayload[k] === undefined) {
+          delete updatePayload[k];
+        }
+      });
+
+      let phErr: any = null;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const res = await client
+          .from('pharmacies')
+          .update(updatePayload)
+          .eq('id', pharmacyId);
+        phErr = res.error;
+        if (!phErr) break;
+        const msg = String(phErr.message || '');
+        const match =
+          msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]? of relation/i) ||
+          msg.match(/Could not find the ['"]?([a-zA-Z0-9_]+)['"]? column/i);
+        const missingCol = match?.[1];
+        if (missingCol && missingCol in updatePayload && !protectedCols.has(missingCol)) {
+          delete updatePayload[missingCol];
+          continue;
+        }
+        break;
+      }
 
       if (phErr) {
         console.warn(
-          '[EFA GARDE] UPDATE pharmacies complet échoué, fallback is_active=true:',
+          '[EFA GARDE] UPDATE pharmacies complet échoué, fallback essentiel:',
           phErr.message
         );
         const { error: minPhErr } = await client
           .from('pharmacies')
           .update({
             is_active: true,
-            ...(isPremium ? { etoile_doree: true, is_premium: true } : {}),
+            subscription_status: 'ACTIVE',
+            subscription_plan: isPremium ? 'premium' : 'basic',
+            plan: updates.plan,
+            subscription_end_at: updates.subscription_end_at,
+            etoile_doree: isPremium,
+            is_premium: isPremium,
           })
           .eq('id', pharmacyId);
         if (minPhErr) {
+          await client
+            .from('pharmacies')
+            .update({
+              is_active: true,
+              subscription_status: 'ACTIVE',
+              plan: updates.plan,
+              etoile_doree: isPremium,
+              is_premium: isPremium,
+            })
+            .eq('id', pharmacyId);
           console.error(
-            '[EFA GARDE] Erreur UPDATE pharmacies (is_active=true):',
+            '[EFA GARDE] Erreur UPDATE pharmacies (abonnement):',
             minPhErr
           );
         }
@@ -3395,19 +3491,48 @@ export async function validateSubscriptionPaymentAndGenerateCode(
         } else if (!isRegistrationOnly25k) {
           pharmaUpdate.subscription_plan = 'basic';
         }
-        let { error: pharmaErr } = await sb
-          .from('pharmacies')
-          .update(pharmaUpdate)
-          .eq('id', targetPharmaId);
+        const protectedUpdateCols = new Set([
+          'is_active',
+          'plan',
+          'subscription_status',
+          'subscription_end_at',
+          'subscription_plan',
+          'etoile_doree',
+          'is_premium',
+        ]);
+        const updateAttempt: Record<string, any> = { ...pharmaUpdate };
+        let pharmaErr: any = null;
+        for (let attempt = 0; attempt < 6; attempt++) {
+          const res = await sb
+            .from('pharmacies')
+            .update(updateAttempt)
+            .eq('id', targetPharmaId);
+          pharmaErr = res.error;
+          if (!pharmaErr) break;
+          const msg = String(pharmaErr.message || '');
+          const match =
+            msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]? of relation/i) ||
+            msg.match(/Could not find the ['"]?([a-zA-Z0-9_]+)['"]? column/i);
+          const missingCol = match?.[1];
+          if (missingCol && missingCol in updateAttempt && !protectedUpdateCols.has(missingCol)) {
+            delete updateAttempt[missingCol];
+            continue;
+          }
+          break;
+        }
 
         if (pharmaErr) {
           console.warn(
-            '[EFA] UPDATE pharmacies complet échoué, fallback is_active=true:',
+            '[EFA] UPDATE pharmacies complet échoué, fallback essentiel:',
             pharmaErr.message
           );
           const minPh = await sb
             .from('pharmacies')
-            .update({ is_active: true })
+            .update({
+              is_active: true,
+              plan: pharmaPlanValue,
+              subscription_status: isRegistrationOnly25k ? 'AFFICHAGE_SIMPLE' : 'ACTIVE',
+            })
             .eq('id', targetPharmaId);
           pharmaErr = minPh.error;
         }
@@ -5183,26 +5308,37 @@ export async function uploadMediaToSupabase(
   folder: 'audio' | 'images',
   filename?: string
 ): Promise<string> {
-  const validation = validateUploadedFile(fileOrBlob, 1024 * 1024);
+  const validation = validateUploadedFile(fileOrBlob, 5 * 1024 * 1024);
   if (!validation.isValid) {
     throw new Error(
       validation.error ||
-        'Fichier non autorisé (max 1 Mo, extensions exécutables interdites).'
+        'Fichier non autorisé (max 5 Mo, extensions exécutables et vidéos interdites).'
     );
   }
 
   const sb = getSupabaseClient();
   const isImage = folder === 'images' || fileOrBlob.type.startsWith('image/');
-  const ext = isImage ? 'webp' : 'webm';
+  const rawType = (fileOrBlob.type || '').toLowerCase();
+  const ext = isImage
+    ? rawType === 'image/png'
+      ? 'png'
+      : rawType === 'image/jpeg' || rawType === 'image/jpg'
+      ? 'jpg'
+      : rawType === 'image/heic' || rawType === 'image/heif'
+      ? 'heic'
+      : 'webp'
+    : 'webm';
   const name =
     filename ||
     `${folder}-${Date.now()}-${Math.random().toString(36).substring(2, 7)}.${ext}`;
   const filePath = `${folder}/${name}`;
   const mimeType = isImage
-    ? 'image/webp'
+    ? rawType || 'image/webp'
     : fileOrBlob.type || 'audio/webm';
 
-  const targetBuckets = ['garde-photo', 'garde-ordonnances', 'chat-media'];
+  const targetBuckets = isImage
+    ? ['chat-images', 'chat-media', 'garde-photo', 'garde-ordonnances']
+    : ['chat-media', 'garde-photo', 'garde-ordonnances'];
 
   try {
     if (sb) {
