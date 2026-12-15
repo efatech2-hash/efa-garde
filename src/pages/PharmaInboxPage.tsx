@@ -22,6 +22,7 @@ import {
   subscribeChatError,
   isSelfChatAttempt,
   isPharmacyChatSubscriptionActive,
+  isValidUuid,
 } from '../services/store';
 import { compressChatImage } from '../utils/imageCompressor';
 import { playNotificationSound } from '../services/sound';
@@ -481,7 +482,11 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
 
   const handleSendReply = (quickMsg?: string) => {
     const text = (quickMsg !== undefined ? quickMsg : inputText).trim();
-    if (!text || !selectedConv) return;
+    if (!text || !selectedConv || !currentPharma) return;
+    if (!isValidUuid(currentPharma.id)) {
+      showToast('Identifiant pharmacie invalide.');
+      return;
+    }
 
     if (isSelfConvForCurrentPharma(selectedConv)) {
       showToast('Vous ne pouvez pas vous écrire à vous-même.');
@@ -504,13 +509,18 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
       return;
     }
 
+    const recipientId =
+      (selectedConv.admin_id && isValidUuid(selectedConv.admin_id) ? selectedConv.admin_id : null) ||
+      (selectedConv.client_id && isValidUuid(selectedConv.client_id) ? selectedConv.client_id : null) ||
+      undefined;
+
     try {
-      addMessage(selectedConv.id, 'pharma', text, {
+      addMessage(isValidUuid(selectedConv.id) ? selectedConv.id : '', 'pharma', text, {
         type: 'text',
-        senderId: currentPharma?.id,
-        receiverId: selectedConv.admin_id || selectedConv.client_id,
-        pharmacyId: currentPharma?.id,
-        clientId: selectedConv.admin_id || selectedConv.client_id,
+        senderId: currentPharma.id,
+        receiverId: recipientId,
+        pharmacyId: currentPharma.id,
+        clientId: recipientId,
       });
       setInputText('');
       setTimeout(() => {
@@ -542,7 +552,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
   };
 
   const handleSendPhoto = async () => {
-    if (!pendingPhoto || !selectedConv || !currentPharma) return;
+    if (!pendingPhoto || !selectedConv || !currentPharma || !isValidUuid(currentPharma.id)) return;
     if (isSelfConvForCurrentPharma(selectedConv)) {
       showToast('Vous ne pouvez pas vous écrire à vous-même.');
       return;
@@ -554,6 +564,11 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
       return;
     }
 
+    const recipientId =
+      (selectedConv.admin_id && isValidUuid(selectedConv.admin_id) ? selectedConv.admin_id : null) ||
+      (selectedConv.client_id && isValidUuid(selectedConv.client_id) ? selectedConv.client_id : null) ||
+      undefined;
+
     const photoToSend = pendingPhoto;
     const captionText = photoToSend.caption.trim() || '[image]';
     const optimisticId = makeOptimisticUuid();
@@ -564,9 +579,9 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
       id: optimisticId,
       conversation_id: selectedConv.id,
       pharmacy_id: currentPharma.id,
-      client_id: selectedConv.admin_id || selectedConv.client_id,
+      client_id: recipientId || '',
       sender_id: currentPharma.id,
-      receiver_id: selectedConv.admin_id || selectedConv.client_id,
+      receiver_id: recipientId || '',
       sender_type: 'pharma',
       sender: 'pharma',
       texte: captionText,
@@ -581,15 +596,15 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
 
     try {
       const url = await uploadMediaToSupabase(photoToSend.file, 'images');
-      addMessage(selectedConv.id, 'pharma', captionText, {
+      addMessage(isValidUuid(selectedConv.id) ? selectedConv.id : '', 'pharma', captionText, {
         idOverride: optimisticId,
         delivery_status: 'sent',
         type: 'image',
         media_url: url,
         senderId: currentPharma.id,
-        receiverId: selectedConv.admin_id || selectedConv.client_id,
+        receiverId: recipientId,
         pharmacyId: currentPharma.id,
-        clientId: selectedConv.admin_id || selectedConv.client_id,
+        clientId: recipientId,
       });
       setMessages((prev) =>
         prev.map((m) =>
@@ -659,7 +674,7 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
         });
         recorder.stream.getTracks().forEach((t) => t.stop());
 
-        if (selectedConv && audioBlob.size > 0) {
+        if (selectedConv && currentPharma?.id && isValidUuid(currentPharma.id) && audioBlob.size > 0) {
           if (isSelfConvForCurrentPharma(selectedConv)) {
             showToast('Vous ne pouvez pas vous écrire à vous-même.');
             return;
@@ -670,15 +685,19 @@ export const PharmaInboxPage: React.FC<PharmaInboxPageProps> = ({
             showToast('Envoi verrouillé : votre pharmacie est en mode AFFICHAGE SIMPLE.');
             return;
           }
+          const recipientId =
+            (selectedConv.admin_id && isValidUuid(selectedConv.admin_id) ? selectedConv.admin_id : null) ||
+            (selectedConv.client_id && isValidUuid(selectedConv.client_id) ? selectedConv.client_id : null) ||
+            undefined;
           const audioUrl = await uploadMediaToSupabase(audioBlob, 'audio');
-          addMessage(selectedConv.id, 'pharma', '🎤 Message vocal', {
+          addMessage(isValidUuid(selectedConv.id) ? selectedConv.id : '', 'pharma', '🎤 Message vocal', {
             type: 'audio',
             media_url: audioUrl,
             audio_duration: duration,
-            senderId: currentPharma?.id,
-            receiverId: selectedConv.admin_id || selectedConv.client_id,
-            pharmacyId: currentPharma?.id,
-            clientId: selectedConv.admin_id || selectedConv.client_id,
+            senderId: currentPharma.id,
+            receiverId: recipientId,
+            pharmacyId: currentPharma.id,
+            clientId: recipientId,
           });
         }
       } catch (err: any) {

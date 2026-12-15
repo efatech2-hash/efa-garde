@@ -3297,6 +3297,8 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                     <option value="ALL">Toutes les actions</option>
                     <option value="LOGIN">LOGIN</option>
                     <option value="LOGIN_FAILED">LOGIN_FAILED</option>
+                    <option value="CLIENT_REGISTER">CLIENT_REGISTER</option>
+                    <option value="CLIENT_LOGIN">CLIENT_LOGIN</option>
                     <option value="VALIDATE_PHARMACY">VALIDATE_PHARMACY</option>
                     <option value="REJECT_PHARMACY">REJECT_PHARMACY</option>
                     <option value="CHANGE_PLAN">CHANGE_PLAN</option>
@@ -3424,7 +3426,10 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
                           log.action === 'LOGIN_FAILED' ||
                           log.action === 'DELETE_PHARMACY'
                             ? 'bg-red-500/20 text-red-300 border-red-500/40'
-                            : log.action === 'VALIDATE_PHARMACY' || log.action === 'LOGIN'
+                            : log.action === 'VALIDATE_PHARMACY' ||
+                              log.action === 'LOGIN' ||
+                              log.action === 'CLIENT_REGISTER' ||
+                              log.action === 'CLIENT_LOGIN'
                             ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
                             : log.action === 'CHANGE_PLAN'
                             ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'

@@ -530,13 +530,18 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
   };
 
   // Send Text Message
-  const handleSendText = (textToSend?: string) => {
+  const handleSendText = async (textToSend?: string) => {
     if (isSelfPharma || selfChatBlocked) {
       showToast('Vous ne pouvez pas vous écrire à vous-même.');
       return;
     }
     const text = (textToSend !== undefined ? textToSend : inputText).trim();
-    if (!text || !conversation) return;
+    if (!text) return;
+
+    if (!pharmacy?.id || !isValidUuid(pharmacy.id)) {
+      showToast("Pharmacie introuvable ou identifiant invalide.");
+      return;
+    }
 
     if (!canClientChat) {
       showToast(
@@ -547,23 +552,38 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
       return;
     }
 
-    if (conversation.is_blocked) {
-      if (conversation.blocked_by_type === 'pharmacy') {
-        showToast('Vous avez été bloqué par cette pharmacie.');
-      } else {
-        showToast('Vous avez bloqué cette conversation. Débloquez-la pour écrire.');
-      }
-      return;
-    }
-
     setIsSending(true);
     try {
-      addMessage(conversation.id, 'client', text, {
+      let targetConv = conversation;
+      if (!targetConv?.id || !isValidUuid(targetConv.id)) {
+        targetConv = await resolveOrCreateConversation(
+          clientId,
+          pharmacy.id,
+          pharmacyOwnerUserId
+        );
+        setConversation(targetConv);
+      }
+
+      if (targetConv.is_blocked) {
+        if (targetConv.blocked_by_type === 'pharmacy') {
+          showToast('Vous avez été bloqué par cette pharmacie.');
+        } else {
+          showToast('Vous avez bloqué cette conversation. Débloquez-la pour écrire.');
+        }
+        return;
+      }
+
+      const receiverUuid =
+        targetConv.pharmacy_user_id && isValidUuid(targetConv.pharmacy_user_id)
+          ? targetConv.pharmacy_user_id
+          : pharmacy.id;
+
+      addMessage(targetConv.id, 'client', text, {
         type: 'text',
-        senderId: clientId,
-        receiverId: conversation.pharmacy_user_id || pharmacy?.id,
-        pharmacyId: pharmacy?.id,
-        clientId,
+        senderId: isValidUuid(clientId) ? clientId : undefined,
+        receiverId: receiverUuid,
+        pharmacyId: pharmacy.id,
+        clientId: isValidUuid(clientId) ? clientId : undefined,
       });
       setInputText('');
       if (textareaRef.current) {
@@ -660,18 +680,38 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
         // Libération des pistes audio du micro
         recorder.stream.getTracks().forEach((track) => track.stop());
 
-        if (conversation && audioBlob.size > 0 && !isSelfPharma && !selfChatBlocked && canClientChat) {
+        if (
+          pharmacy?.id &&
+          isValidUuid(pharmacy.id) &&
+          audioBlob.size > 0 &&
+          !isSelfPharma &&
+          !selfChatBlocked &&
+          canClientChat
+        ) {
           setIsSending(true);
+          let targetConv = conversation;
+          if (!targetConv?.id || !isValidUuid(targetConv.id)) {
+            targetConv = await resolveOrCreateConversation(
+              clientId,
+              pharmacy.id,
+              pharmacyOwnerUserId
+            );
+            setConversation(targetConv);
+          }
           // Envoi de l'audio vers Supabase Storage (avec fallback garanti en Data URL)
           const audioUrl = await uploadMediaToSupabase(audioBlob, 'audio');
-          addMessage(conversation.id, 'client', '🎤 Message vocal', {
+          const receiverUuid =
+            targetConv.pharmacy_user_id && isValidUuid(targetConv.pharmacy_user_id)
+              ? targetConv.pharmacy_user_id
+              : pharmacy.id;
+          addMessage(targetConv.id, 'client', '🎤 Message vocal', {
             type: 'audio',
             media_url: audioUrl,
             audio_duration: duration,
-            senderId: clientId,
-            receiverId: conversation.pharmacy_user_id || pharmacy?.id,
-            pharmacyId: pharmacy?.id,
-            clientId,
+            senderId: isValidUuid(clientId) ? clientId : undefined,
+            receiverId: receiverUuid,
+            pharmacyId: pharmacy.id,
+            clientId: isValidUuid(clientId) ? clientId : undefined,
           });
           setIsSending(false);
         }
@@ -780,7 +820,27 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
       );
       return;
     }
-    if (!pendingPhoto || !conversation || !pharmacy) return;
+    if (!pendingPhoto || !pharmacy?.id || !isValidUuid(pharmacy.id)) return;
+
+    let targetConv = conversation;
+    if (!targetConv?.id || !isValidUuid(targetConv.id)) {
+      try {
+        targetConv = await resolveOrCreateConversation(
+          clientId,
+          pharmacy.id,
+          pharmacyOwnerUserId
+        );
+        setConversation(targetConv);
+      } catch (err: any) {
+        showToast(err?.message || 'Impossible de créer la conversation.');
+        return;
+      }
+    }
+
+    const receiverUuid =
+      targetConv.pharmacy_user_id && isValidUuid(targetConv.pharmacy_user_id)
+        ? targetConv.pharmacy_user_id
+        : pharmacy.id;
 
     const photoToSend = pendingPhoto;
     const captionText = photoToSend.caption.trim() || '[image]';
@@ -791,11 +851,11 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
     setPendingPhoto(null);
     const optimisticMsg: Message = {
       id: optimisticId,
-      conversation_id: conversation.id,
+      conversation_id: targetConv.id,
       pharmacy_id: pharmacy.id,
       client_id: clientId,
       sender_id: clientId,
-      receiver_id: conversation.pharmacy_user_id || pharmacy.id,
+      receiver_id: receiverUuid,
       sender_type: 'client',
       sender: 'client',
       texte: captionText,
@@ -810,15 +870,15 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
 
     try {
       const imageUrl = await uploadMediaToSupabase(photoToSend.file, 'images');
-      addMessage(conversation.id, 'client', captionText, {
+      addMessage(targetConv.id, 'client', captionText, {
         idOverride: optimisticId,
         delivery_status: 'sent',
         type: 'image',
         media_url: imageUrl,
-        senderId: clientId,
-        receiverId: conversation.pharmacy_user_id || pharmacy.id,
+        senderId: isValidUuid(clientId) ? clientId : undefined,
+        receiverId: receiverUuid,
         pharmacyId: pharmacy.id,
-        clientId,
+        clientId: isValidUuid(clientId) ? clientId : undefined,
       });
       setMessages((prev) =>
         prev.map((m) =>
@@ -892,19 +952,32 @@ export const ClientChatPage: React.FC<ClientChatPageProps> = ({
 
     setIsLocating(true);
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
+      async (pos) => {
         setIsLocating(false);
         const { latitude, longitude } = pos.coords;
         const itineraryUrl = `https://www.google.com/maps/dir/?api=1&origin=${latitude.toFixed(5)},${longitude.toFixed(5)}&destination=${pharmacy.lat},${pharmacy.lng}&travelmode=driving`;
         const text = `📍 Ma position GPS & itinéraire : ${itineraryUrl}`;
-        if (conversation && !isSelfPharma && !selfChatBlocked && canClientChat) {
+        if (pharmacy?.id && isValidUuid(pharmacy.id) && !isSelfPharma && !selfChatBlocked && canClientChat) {
           try {
-            addMessage(conversation.id, 'client', text, {
+            let targetConv = conversation;
+            if (!targetConv?.id || !isValidUuid(targetConv.id)) {
+              targetConv = await resolveOrCreateConversation(
+                clientId,
+                pharmacy.id,
+                pharmacyOwnerUserId
+              );
+              setConversation(targetConv);
+            }
+            const receiverUuid =
+              targetConv.pharmacy_user_id && isValidUuid(targetConv.pharmacy_user_id)
+                ? targetConv.pharmacy_user_id
+                : pharmacy.id;
+            addMessage(targetConv.id, 'client', text, {
               type: 'text',
-              senderId: clientId,
-              receiverId: conversation.pharmacy_user_id || pharmacy?.id,
-              pharmacyId: pharmacy?.id,
-              clientId,
+              senderId: isValidUuid(clientId) ? clientId : undefined,
+              receiverId: receiverUuid,
+              pharmacyId: pharmacy.id,
+              clientId: isValidUuid(clientId) ? clientId : undefined,
             });
           } catch (err: any) {
             showToast(err?.message || 'Erreur envoi position');

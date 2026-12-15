@@ -7,6 +7,7 @@ import admin2faHandler from './api/admin/2fa';
 import adminAuditHandler from './api/admin/audit';
 import adminLoginHandler from './api/admin/login';
 import adminPharmaciesHandler from './api/admin/pharmacies';
+import authRegisterHandler from './api/auth/register';
 
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, process.cwd(), '');
@@ -217,6 +218,10 @@ export default defineConfig(({mode}) => {
 
           server.middlewares.use('/api/admin/pharmacies', async (req: any, res: any) => {
             await adminPharmaciesHandler(req, wrapRes(res));
+          });
+
+          server.middlewares.use('/api/auth/register', async (req: any, res: any) => {
+            await authRegisterHandler(req, wrapRes(res));
           });
         },
       },

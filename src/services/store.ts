@@ -31,6 +31,8 @@ import {
   sanitizePlainText,
   PHARMACY_SELF_UPDATE_FIELDS,
   CLIENT_SELF_FIELDS,
+  CHAT_MESSAGE_ALLOWED_FIELDS,
+  normalizeUuidOrNull,
   validateAllowlistedFields,
 } from '../utils/security';
 import { isSuperAdminSessionActive } from '../lib/adminAuth';
@@ -56,6 +58,90 @@ export async function mutatePharmacyViaAdminApi(
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+async function approvePendingViaAdminApi(
+  pendingId: string,
+  status: 'approved' | 'published' = 'approved'
+): Promise<{ ok: boolean; status?: number; pharmacy?: any; error?: string }> {
+  if (typeof window === 'undefined') {
+    return { ok: false, error: 'Environnement navigateur requis.' };
+  }
+  const token = localStorage.getItem('super_admin_token');
+  if (!token) {
+    return { ok: false, status: 401, error: 'Jeton Super Admin manquant.' };
+  }
+  try {
+    const res = await fetch('/api/admin/pharmacies', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        mode: 'approve_pending',
+        pendingId,
+        status,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) {
+      return {
+        ok: false,
+        status: res.status,
+        error: data?.error || `HTTP ${res.status}`,
+      };
+    }
+    return {
+      ok: true,
+      status: res.status,
+      pharmacy: data?.pharmacy || null,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'Erreur réseau /api/admin/pharmacies',
+    };
+  }
+}
+
+async function rejectPendingViaAdminApi(
+  pendingId: string
+): Promise<{ ok: boolean; status?: number; error?: string }> {
+  if (typeof window === 'undefined') {
+    return { ok: false, error: 'Environnement navigateur requis.' };
+  }
+  const token = localStorage.getItem('super_admin_token');
+  if (!token) {
+    return { ok: false, status: 401, error: 'Jeton Super Admin manquant.' };
+  }
+  try {
+    const res = await fetch('/api/admin/pharmacies', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        mode: 'reject_pending',
+        pendingId,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) {
+      return {
+        ok: false,
+        status: res.status,
+        error: data?.error || `HTTP ${res.status}`,
+      };
+    }
+    return { ok: true, status: res.status };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'Erreur réseau /api/admin/pharmacies',
+    };
   }
 }
 
@@ -1583,6 +1669,84 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
   const memPending = memoryPendingPharmacies.find((p) => p.id === id);
   const found = memoryPharmacies.find((p) => p.id === id);
 
+  // 1. Voie sécurisée serveur (RPC SECURITY DEFINER / service_role) : met à jour uniquement status + validated_at
+  const apiRes = await approvePendingViaAdminApi(id, 'approved');
+  if (apiRes.ok) {
+    const serverRow = apiRes.pharmacy;
+    const finalId = String(serverRow?.id || found?.id || id);
+    const rowEmail = serverRow?.email_pro
+      ? String(serverRow.email_pro).trim().toLowerCase()
+      : memPending?.email_pro
+      ? String(memPending.email_pro).trim().toLowerCase()
+      : null;
+    const rowPhone = String(
+      serverRow?.phone || serverRow?.tel || memPending?.phone || found?.phone || found?.tel || ''
+    ).trim();
+
+    memoryPendingPharmacies = memoryPendingPharmacies.filter(
+      (p) =>
+        p.id !== id &&
+        p.id !== finalId &&
+        (!rowEmail || String(p.email_pro || '').trim().toLowerCase() !== rowEmail) &&
+        (!rowPhone || String(p.phone || '').trim() !== rowPhone)
+    );
+
+    const existingIdx = memoryPharmacies.findIndex((p) => p.id === finalId);
+    const mergedSubStatus = normalizeSubscriptionStatus(
+      serverRow?.subscription_status || found?.subscription_status || 'AFFICHAGE_SIMPLE'
+    );
+    if (existingIdx >= 0) {
+      memoryPharmacies[existingIdx] = {
+        ...memoryPharmacies[existingIdx],
+        ...(serverRow || {}),
+        is_pending: false,
+        is_active: true,
+        is_verified: true,
+        subscription_status: mergedSubStatus,
+        updated_at: serverRow?.updated_at || now,
+      };
+    } else if (serverRow || memPending) {
+      const src = serverRow || memPending;
+      memoryPharmacies.unshift({
+        id: finalId,
+        nom: src.nom || 'Pharmacie',
+        tel: rowPhone,
+        phone: rowPhone,
+        adresse: src.adresse || '',
+        quartier: src.quartier || 'Lomé',
+        lat: parseCoord(src.lat ?? src.latitude, 6.1319),
+        lng: parseCoord(src.lng ?? src.longitude, 1.2228),
+        titulaire: src.titulaire || 'Pharmacien Titulaire',
+        numero_ordre: src.numero_ordre,
+        horaires: src.horaires || '24h/24',
+        piece_url: src.piece_url,
+        photo_url: src.photo_url,
+        email_pro: rowEmail || src.email_pro,
+        plan: src.plan || 'register',
+        subscription_status: mergedSubStatus,
+        is_online: Boolean(src.is_garde ?? src.is_online),
+        is_garde: Boolean(src.is_garde ?? src.is_online),
+        is_active: true,
+        is_verified: true,
+        is_registered: true,
+        is_pending: false,
+        created_at: src.created_at || now,
+        updated_at: now,
+      });
+    }
+
+    notifyChange();
+    return true;
+  }
+
+  if (apiRes.error) {
+    console.warn('[EFA ADMIN] Validation API /api/admin/pharmacies:', apiRes.error);
+    if (apiRes.status === 401 || apiRes.status === 400) {
+      console.error('SUPABASE ERROR', apiRes.error);
+      return false;
+    }
+  }
+
   try {
     const client = getSupabaseClient();
     if (client) {
@@ -1599,11 +1763,9 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
         }
       }
 
-      const { data: pendingRow } = await client
-        .from('pharmacies_pending')
-        .select('*')
-        .eq('id', id)
-        .maybeSingle();
+      const { data: pendingRow } = isValidUuid(id)
+        ? await client.from('pharmacies_pending').select('*').eq('id', id).maybeSingle()
+        : { data: null };
 
       const preSource: any = existingPharmaRow || pendingRow || memPending || found;
       const preEmail = preSource?.email_pro
@@ -1659,244 +1821,26 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
         ? String(source?.email_pro || preEmail).trim().toLowerCase()
         : null;
 
-      const updateFields: Record<string, any> = {
-        nom: source?.nom || 'Pharmacie',
-        phone: rowPhone,
-        tel: rowPhone,
-        adresse: source?.adresse || '',
-        quartier: source?.quartier || 'Lomé',
-        lat: parseCoord(source?.lat ?? source?.latitude, 6.1319),
-        lng: parseCoord(source?.lng ?? source?.longitude, 1.2228),
-        email_pro: normalizedEmailPro,
-        is_pending: false,
-        is_active: true,
-        is_verified: true,
-        is_registered: true,
-        subscription_status: finalSubStatus,
-        updated_at: now,
-      };
-
       if (existingPharmaRow?.id) {
-        const existingPass =
-          typeof existingPharmaRow.mot_de_passe === 'string' &&
-          existingPharmaRow.mot_de_passe.trim()
-            ? existingPharmaRow.mot_de_passe.trim()
-            : null;
-        const pendingPassRaw =
-          !existingPass &&
-          typeof pendingRow?.mot_de_passe === 'string' &&
-          pendingRow.mot_de_passe.trim()
-            ? pendingRow.mot_de_passe.trim()
-            : null;
-        const recoveredPass = pendingPassRaw
-          ? pendingPassRaw.startsWith('sha256$')
-            ? pendingPassRaw
-            : await hashPasswordClient(pendingPassRaw)
-          : null;
-
-        let attemptUpdate: Record<string, any> = {
-          ...updateFields,
-          ...(recoveredPass ? { mot_de_passe: recoveredPass } : {}),
-        };
-
-        const rpcOk = await mutatePharmacyViaAdminApi(
+        // Voie VALIDATE_PHARMACY avec allowlist stricte (status + validated_at uniquement)
+        const validateOk = await mutatePharmacyViaAdminApi(
           existingPharmaRow.id,
-          attemptUpdate,
+          { status: 'approved', validated_at: now },
           'VALIDATE_PHARMACY'
         );
-
-        let updateErr: any = null;
-        if (!rpcOk) {
-          for (let attempt = 0; attempt < 12; attempt++) {
-            const res = await client
-              .from('pharmacies')
-              .update(attemptUpdate)
-              .eq('id', existingPharmaRow.id);
-            if (!res.error) {
-              updateErr = null;
-              break;
-            }
-            updateErr = res.error;
-            const colMatch =
-              String(res.error.message || '').match(/Could not find the '([^']+)' column/i) ||
-              String(res.error.message || '').match(/column "([^"]+)" of relation/i);
-            if (
-              colMatch?.[1] &&
-              colMatch[1] in attemptUpdate &&
-              colMatch[1] !== 'is_active' &&
-              colMatch[1] !== 'email_pro' &&
-              colMatch[1] !== 'mot_de_passe'
-            ) {
-              delete attemptUpdate[colMatch[1]];
-              continue;
-            }
-            break;
-          }
-          if (updateErr) {
-            console.error('SUPABASE ERROR', updateErr);
-            return false;
-          }
-          void recordAuditEvent({
-            action: 'VALIDATE_PHARMACY',
-            target_id: existingPharmaRow.id,
-            target_type: 'pharmacy',
-            old_value: { is_pending: true, is_active: false },
-            new_value: { nom: updateFields.nom, is_pending: false, is_active: true, subscription_status: finalSubStatus },
-          });
-        }
-      } else {
-        const hashedPendingPass =
-          source?.mot_de_passe && typeof source.mot_de_passe === 'string'
-            ? source.mot_de_passe.startsWith('sha256$')
-              ? source.mot_de_passe
-              : await hashPasswordClient(source.mot_de_passe)
-            : null;
-        const insertPayload: Record<string, any> = {
-          id: targetUuid,
-          ...updateFields,
-          ...(hashedPendingPass ? { mot_de_passe: hashedPendingPass } : {}),
-          horaires: source?.horaires || '24h/24',
-          titulaire: source?.titulaire || 'Pharmacien Titulaire',
-          ifu: source?.ifu || null,
-          numero_ordre: source?.numero_ordre || null,
-          piece_url: source?.piece_url || null,
-          photo_url: source?.photo_url || null,
-          is_garde: Boolean(source?.is_garde ?? source?.is_online),
-          is_online: Boolean(source?.is_garde ?? source?.is_online),
-          plan: 'register',
-          prix: 25000,
-          subscription_status: 'AFFICHAGE_SIMPLE',
-          created_at: source?.created_at || now,
-        };
-
-        const PROTECTED_TRANSFER_COLS = new Set([
-          'id',
-          'nom',
-          'is_active',
-          'email_pro',
-          'mot_de_passe',
-        ]);
-        let attemptInsert: Record<string, any> = { ...insertPayload };
-        let insertErr: any = null;
-        for (let attempt = 0; attempt < 20; attempt++) {
-          const res = await client.from('pharmacies').insert([attemptInsert]);
-          if (!res.error) {
-            insertErr = null;
-            break;
-          }
-          insertErr = res.error;
-          if (
-            insertErr.code === '23505' ||
-            insertErr.message?.toLowerCase().includes('duplicate')
-          ) {
-            await client
-              .from('pharmacies')
-              .update({
-                is_pending: false,
-                is_active: true,
-                is_verified: true,
-                email_pro: normalizedEmailPro,
-                ...(hashedPendingPass ? { mot_de_passe: hashedPendingPass } : {}),
-                subscription_status: 'AFFICHAGE_SIMPLE',
-                updated_at: now,
-              })
-              .eq('id', targetUuid);
-            insertErr = null;
-            break;
-          }
-          const colMatch =
-            String(res.error.message || '').match(/Could not find the '([^']+)' column/i) ||
-            String(res.error.message || '').match(/column "([^"]+)" of relation/i);
-          if (
-            colMatch?.[1] &&
-            colMatch[1] in attemptInsert &&
-            !PROTECTED_TRANSFER_COLS.has(colMatch[1])
-          ) {
-            delete attemptInsert[colMatch[1]];
-            continue;
-          }
-          break;
-        }
-        if (insertErr) {
-          console.error('SUPABASE ERROR', insertErr);
+        if (!validateOk) {
+          console.error('SUPABASE ERROR', apiRes.error || 'Validation pharmacie refusée par RLS/Admin API.');
           return false;
         }
+      } else {
+        console.error(
+          'SUPABASE ERROR',
+          apiRes.error || "Pharmacie absente de public.pharmacies : exécutez la migration 20261214_fix_clients_chat_and_approve.sql."
+        );
+        return false;
       }
 
       const finalId = existingPharmaRow?.id || targetUuid;
-
-      // Nettoyage atomique des doublons éventuels en attente dans pharmacies
-      try {
-        if (normalizedEmailPro) {
-          await client
-            .from('pharmacies')
-            .delete()
-            .neq('id', finalId)
-            .eq('is_pending', true)
-            .ilike('email_pro', normalizedEmailPro);
-        }
-        if (rowPhone) {
-          await client
-            .from('pharmacies')
-            .delete()
-            .neq('id', finalId)
-            .eq('is_pending', true)
-            .eq('phone', rowPhone);
-        }
-      } catch {}
-
-      // Suppression ou marquage 'approved' dans pharmacies_pending (supprime la boucle de re-apparition)
-      const cleanPendingRecord = async (column: string, value: string) => {
-        try {
-          const delRes = await client
-            .from('pharmacies_pending')
-            .delete()
-            .eq(column, value);
-          if (delRes.error) {
-            const updRes = await client
-              .from('pharmacies_pending')
-              .update({ status: 'approved' })
-              .eq(column, value);
-            if (updRes.error) {
-              console.warn(
-                '[EFA GARDE] pharmacies_pending cleanup warning:',
-                updRes.error.message
-              );
-            }
-          }
-        } catch {}
-      };
-
-      await cleanPendingRecord('id', id);
-      if (finalId !== id) {
-        await cleanPendingRecord('id', finalId);
-      }
-      if (normalizedEmailPro) {
-        await cleanPendingRecord('email_pro', normalizedEmailPro);
-      }
-      if (rowPhone) {
-        await cleanPendingRecord('phone', rowPhone);
-      }
-
-      // Marquer la pré-inscription associée comme approuvée
-      try {
-        await client
-          .from('pre_inscriptions')
-          .update({ statut: 'approved', updated_at: now })
-          .eq('id', id);
-        if (normalizedEmailPro) {
-          await client
-            .from('pre_inscriptions')
-            .update({ statut: 'approved', updated_at: now })
-            .ilike('email', normalizedEmailPro);
-        }
-        if (rowPhone) {
-          await client
-            .from('pre_inscriptions')
-            .update({ statut: 'approved', updated_at: now })
-            .eq('telephone', rowPhone);
-        }
-      } catch {}
 
       memoryPendingPharmacies = memoryPendingPharmacies.filter(
         (p) =>
@@ -1911,10 +1855,12 @@ export async function approvePharmacySuperAdmin(id: string): Promise<boolean> {
       if (existingMemIdx >= 0) {
         memoryPharmacies[existingMemIdx] = {
           ...memoryPharmacies[existingMemIdx],
-          ...updateFields,
-          tel: rowPhone,
-          subscription_status: finalSubStatus,
+          is_active: true,
+          is_verified: true,
+          is_registered: true,
           is_pending: false,
+          subscription_status: finalSubStatus,
+          updated_at: now,
         };
       } else if (source) {
         memoryPharmacies.unshift({
@@ -2309,8 +2255,18 @@ export async function rejectPharmacySuperAdmin(id: string): Promise<boolean> {
     return false;
   }
 
-  const now = new Date().toISOString();
   const memPending = memoryPendingPharmacies.find((p) => p.id === id);
+  const apiRes = await rejectPendingViaAdminApi(id);
+  if (apiRes.ok) {
+    memoryPendingPharmacies = memoryPendingPharmacies.filter((p) => p.id !== id);
+    memoryPharmacies = memoryPharmacies.filter(
+      (p) => !(p.id === id && (p.is_pending || p.is_active === false))
+    );
+    notifyChange();
+    return true;
+  }
+
+  const now = new Date().toISOString();
   memoryPendingPharmacies = memoryPendingPharmacies.filter((p) => p.id !== id);
   memoryPharmacies = memoryPharmacies.filter(
     (p) => !(p.id === id && (p.is_pending || p.is_active === false))
@@ -2332,18 +2288,24 @@ export async function rejectPharmacySuperAdmin(id: string): Promise<boolean> {
           );
         }
       }
-      const delPendRes = await client
-        .from('pharmacies_pending')
-        .delete()
-        .eq('id', id);
-      if (delPendRes.error) {
-        const { error: pendErr } = await client
+      if (isValidUuid(id)) {
+        const delPendRes = await client
           .from('pharmacies_pending')
-          .update({ status: 'rejected' })
+          .delete()
           .eq('id', id);
-        if (pendErr) {
-          console.warn('[EFA] rejectPharmacySuperAdmin pending:', pendErr.message);
+        if (delPendRes.error) {
+          const { error: pendErr } = await client
+            .from('pharmacies_pending')
+            .update({ status: 'rejected' })
+            .eq('id', id);
+          if (pendErr) {
+            console.warn('[EFA] rejectPharmacySuperAdmin pending:', pendErr.message);
+          }
         }
+        await client
+          .from('pre_inscriptions')
+          .update({ statut: 'rejected', updated_at: now })
+          .eq('id', id);
       }
       if (memPending?.email_pro) {
         await client
@@ -2351,10 +2313,6 @@ export async function rejectPharmacySuperAdmin(id: string): Promise<boolean> {
           .delete()
           .eq('email_pro', memPending.email_pro.trim().toLowerCase());
       }
-      await client
-        .from('pre_inscriptions')
-        .update({ statut: 'rejected', updated_at: now })
-        .eq('id', id);
     }
     void recordAuditEvent({
       action: 'REJECT_PHARMACY',
@@ -3390,7 +3348,52 @@ export async function registerNewOrRecoverClientInDB(data: {
   const cleanEmail = data.email ? sanitizePlainText(data.email).toLowerCase() : '';
   const now = new Date().toISOString();
 
-  // 1. Anti-doublon : vérifie d'abord si ce numéro normalisé existe déjà
+  // 1. Voie API sécurisée (/api/auth/register) avec service_role + audit_logs
+  if (typeof window !== 'undefined') {
+    try {
+      const apiPayload: Record<string, any> = {
+        nom: cleanNom,
+        numero_whatsapp: cleanPhone,
+      };
+      if (cleanEmail) {
+        apiPayload.email = cleanEmail;
+      }
+
+      const apiRes = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(apiPayload),
+      });
+      const apiData = await apiRes.json().catch(() => null);
+
+      if (apiRes.ok && apiData?.success && apiData?.client) {
+        const mappedClient = mapRowToClient(apiData.client);
+        persistClientSessionLocally(mappedClient, !apiData.recoveredExisting);
+        return {
+          client: mappedClient,
+          recoveredExisting: Boolean(apiData.recoveredExisting),
+        };
+      }
+
+      if (apiRes.status >= 400 && apiRes.status < 500 && apiRes.status !== 404) {
+        throw new Error(
+          apiData?.error || "Impossible d'enregistrer votre compte. Vérifiez vos informations."
+        );
+      }
+    } catch (apiErr: any) {
+      if (apiErr instanceof Error && !isNetworkFetchError(apiErr) && apiErr.message && !apiErr.message.includes('JSON')) {
+        throw apiErr;
+      }
+    }
+  }
+
+  // 2. Fallback direct client Supabase uniquement si configuré côté navigateur
+  if (!isSupabaseConfigured) {
+    throw new Error(
+      "Impossible d'enregistrer votre compte : service d'inscription temporairement indisponible. Vérifiez votre connexion Internet et réessayez."
+    );
+  }
+
   const { client: existingClient } = await findClientByPhoneInDB(cleanPhone);
   if (existingClient) {
     const recoveredNom = existingClient.nom?.trim() || cleanNom;
@@ -3404,7 +3407,7 @@ export async function registerNewOrRecoverClientInDB(data: {
         const patchFields: Record<string, any> = {};
         if (!existingClient.nom?.trim() && cleanNom) patchFields.nom = cleanNom;
         if (!existingClient.email && cleanEmail) patchFields.email = cleanEmail;
-        if (Object.keys(patchFields).length > 0) {
+        if (Object.keys(patchFields).length > 0 && isValidUuid(existingClient.id)) {
           await sb
             .from('clients')
             .update(patchFields)
@@ -3424,14 +3427,22 @@ export async function registerNewOrRecoverClientInDB(data: {
       email: recoveredEmail,
     };
     persistClientSessionLocally(recoveredObj, false);
+    void recordAuditEvent({
+      action: 'CLIENT_LOGIN',
+      actor_id: recoveredObj.id,
+      actor_role: 'CLIENT',
+      actor_email: recoveredEmail || null,
+      target_id: recoveredObj.id,
+      target_type: 'client',
+      new_value: { recoveredExisting: true, telephone: recoveredPhone },
+    });
     return { client: recoveredObj, recoveredExisting: true };
   }
 
-  // 2. Nouveau numéro -> Création obligatoire du compte unique dans Supabase public.clients
   const sb = getSupabaseClient();
   if (!sb) {
     throw new Error(
-      "Connexion à la base de données impossible. Vérifiez votre connexion Internet et réessayez."
+      "Impossible de joindre la base de données. Vérifiez votre connexion Internet et réessayez."
     );
   }
 
@@ -3458,56 +3469,64 @@ export async function registerNewOrRecoverClientInDB(data: {
   let insertedRow: any = null;
   let lastError: any = null;
 
-  for (let attempt = 0; attempt < 6; attempt++) {
-    const { data: rowData, error: insertErr } = await sb
-      .from('clients')
-      .insert([attemptPayload])
-      .select('*')
-      .maybeSingle();
+  try {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const { data: rowData, error: insertErr } = await sb
+        .from('clients')
+        .insert([attemptPayload])
+        .select('*')
+        .maybeSingle();
 
-    if (!insertErr) {
-      insertedRow = rowData;
-      lastError = null;
-      break;
-    }
-
-    lastError = insertErr;
-    const msg = String(insertErr.message || '');
-    const lowerMsg = msg.toLowerCase();
-
-    if (insertErr.code === '23505' || lowerMsg.includes('duplicate')) {
-      const { client: existingAfterRace } = await findClientByPhoneInDB(cleanPhone);
-      if (existingAfterRace) {
-        persistClientSessionLocally(existingAfterRace, false);
-        return { client: existingAfterRace, recoveredExisting: true };
+      if (!insertErr) {
+        insertedRow = rowData;
+        lastError = null;
+        break;
       }
-    }
 
-    const missingColMatch =
-      msg.match(/Could not find the '([^']+)' column/i) ||
-      msg.match(/column "([^"]+)" of relation/i);
-    if (missingColMatch?.[1]) {
-      const missingCol = missingColMatch[1];
-      if (Object.prototype.hasOwnProperty.call(attemptPayload, missingCol)) {
-        delete attemptPayload[missingCol];
-        if (missingCol === 'telephone' && !attemptPayload.numero) {
-          attemptPayload.numero = cleanPhone;
+      lastError = insertErr;
+      const msg = String(insertErr.message || '');
+      const lowerMsg = msg.toLowerCase();
+
+      if (insertErr.code === '23505' || lowerMsg.includes('duplicate')) {
+        const { client: existingAfterRace } = await findClientByPhoneInDB(cleanPhone);
+        if (existingAfterRace) {
+          persistClientSessionLocally(existingAfterRace, false);
+          return { client: existingAfterRace, recoveredExisting: true };
         }
+      }
+
+      const missingColMatch =
+        msg.match(/Could not find the '([^']+)' column/i) ||
+        msg.match(/column "([^"]+)" of relation/i);
+      if (missingColMatch?.[1]) {
+        const missingCol = missingColMatch[1];
+        if (Object.prototype.hasOwnProperty.call(attemptPayload, missingCol)) {
+          delete attemptPayload[missingCol];
+          if (missingCol === 'telephone' && !attemptPayload.numero) {
+            attemptPayload.numero = cleanPhone;
+          }
+          continue;
+        }
+      }
+
+      if (lowerMsg.includes('numero') && !attemptPayload.numero) {
+        attemptPayload.numero = cleanPhone;
         continue;
       }
-    }
 
-    // Si la colonne numero est requise ou NOT NULL
-    if (lowerMsg.includes('numero') && !attemptPayload.numero) {
-      attemptPayload.numero = cleanPhone;
-      continue;
+      break;
     }
-
-    break;
+  } catch (networkErr: any) {
+    lastError = networkErr;
   }
 
   if (lastError) {
     console.error('[EFA GARDE] INSERT clients échoué:', lastError.message, lastError);
+    if (isNetworkFetchError(lastError)) {
+      throw new Error(
+        "Impossible de joindre la base de données pour enregistrer votre compte. Vérifiez votre connexion Internet et réessayez."
+      );
+    }
     throw new Error(
       `Impossible d'enregistrer votre compte dans la base de données (${lastError.message}). Veuillez réessayer.`
     );
@@ -3543,6 +3562,15 @@ export async function registerNewOrRecoverClientInDB(data: {
   };
 
   persistClientSessionLocally(clientObj, isNewClient);
+  void recordAuditEvent({
+    action: 'CLIENT_REGISTER',
+    actor_id: clientObj.id,
+    actor_role: 'CLIENT',
+    actor_email: finalEmail || null,
+    target_id: clientObj.id,
+    target_type: 'client',
+    new_value: { nom: finalNom, telephone: finalPhone, email: finalEmail || null },
+  });
   return { client: clientObj, recoveredExisting: false };
 }
 
@@ -4651,10 +4679,12 @@ export async function fetchConversations(
             .from('messages')
             .select('*')
             .gte('created_at', cutoff24h);
-          if (pharmacieId) {
-            msgQuery = msgQuery.eq('pharmacy_id', pharmacieId);
-          } else if (clientId) {
-            msgQuery = msgQuery.eq('client_id', clientId);
+          const validScopePharmaId = normalizeUuidOrNull(pharmacieId);
+          const validScopeClientId = normalizeUuidOrNull(clientId);
+          if (validScopePharmaId) {
+            msgQuery = msgQuery.eq('pharmacy_id', validScopePharmaId);
+          } else if (validScopeClientId) {
+            msgQuery = msgQuery.eq('client_id', validScopeClientId);
           }
           let { data: recentMsgs, error: msgFetchErr } = await msgQuery.order(
             'created_at',
@@ -4663,8 +4693,8 @@ export async function fetchConversations(
 
           if (msgFetchErr && !isNetworkFetchError(msgFetchErr)) {
             let fbQ = sb.from('messages').select('*');
-            if (pharmacieId) fbQ = fbQ.eq('pharmacy_id', pharmacieId);
-            else if (clientId) fbQ = fbQ.eq('client_id', clientId);
+            if (validScopePharmaId) fbQ = fbQ.eq('pharmacy_id', validScopePharmaId);
+            else if (validScopeClientId) fbQ = fbQ.eq('client_id', validScopeClientId);
             const fallbackMsgs = await fbQ;
             recentMsgs = fallbackMsgs.data;
           }
@@ -4809,26 +4839,29 @@ function remapConversationIdInMemory(oldId: string, newId: string, dbConv?: Part
 }
 
 async function ensureConversationInDB(conv: Conversation): Promise<string> {
-  const safeConvId = ensureUuid(
-    conv.id,
-    `${conv.pharmacy_id || 'pharma'}::${conv.client_id || 'client'}`
-  );
+  const safePharmacyId = normalizeUuidOrNull(conv.pharmacy_id || conv.pharmacie_id);
   const safeClientId = isSuperAdminId(conv.client_id)
     ? SUPER_ADMIN_UUID
-    : ensureUuid(conv.client_id, `client::${safeConvId}`);
-  const safePharmacyId = ensureUuid(
-    conv.pharmacy_id || conv.pharmacie_id,
-    `pharma::${conv.pharmacy_id || conv.pharmacie_id || safeConvId}`
-  );
-  const safePharmacyUserId = ensureUuid(
-    conv.pharmacy_user_id || safePharmacyId,
-    `pharma::${safePharmacyId}`
-  );
+    : normalizeUuidOrNull(conv.client_id);
+
+  if (!safePharmacyId || !safeClientId) {
+    console.warn('[EFA CHAT] ensureConversationInDB ignoré : UUID pharmacy_id ou client_id manquant.', {
+      pharmacy_id: conv.pharmacy_id || conv.pharmacie_id || null,
+      client_id: conv.client_id || null,
+    });
+    return normalizeUuidOrNull(conv.id) || '';
+  }
+
+  const safeConvId =
+    normalizeUuidOrNull(conv.id) ||
+    deterministicUuidFromSeed(`${safePharmacyId}::${safeClientId}`);
+  const safePharmacyUserId =
+    normalizeUuidOrNull(conv.pharmacy_user_id) || safePharmacyId;
   const safeAdminId = conv.admin_id
     ? isSuperAdminId(conv.admin_id)
       ? SUPER_ADMIN_UUID
-      : ensureUuid(conv.admin_id, `admin::${conv.admin_id}`)
-    : undefined;
+      : normalizeUuidOrNull(conv.admin_id)
+    : null;
 
   if (
     !safeAdminId &&
@@ -5202,6 +5235,11 @@ export function loadMessages(conversationId: string): Message[] {
 export async function fetchMessages(
   conversationId: string
 ): Promise<Message[]> {
+  const safeConversationId = normalizeUuidOrNull(conversationId);
+  if (!safeConversationId) {
+    return [];
+  }
+
   try {
     const sb = getSupabaseClient();
     if (sb) {
@@ -5209,7 +5247,7 @@ export async function fetchMessages(
       let { data, error } = await sb
         .from('messages')
         .select('*')
-        .eq('conversation_id', conversationId)
+        .eq('conversation_id', safeConversationId)
         .gte('created_at', cutoff24h)
         .order('created_at', { ascending: true });
 
@@ -5217,7 +5255,7 @@ export async function fetchMessages(
         const fallback = await sb
           .from('messages')
           .select('*')
-          .eq('conversation_id', conversationId)
+          .eq('conversation_id', safeConversationId)
           .order('created_at', { ascending: true });
         data = fallback.data;
         error = fallback.error;
@@ -5227,7 +5265,7 @@ export async function fetchMessages(
         const minFb = await sb
           .from('messages')
           .select('*')
-          .eq('conversation_id', conversationId);
+          .eq('conversation_id', safeConversationId);
         data = minFb.data;
         error = minFb.error;
       }
@@ -5316,14 +5354,80 @@ export function addMessage(
     senderType?: 'client' | 'pharma' | 'admin' | 'system';
   }
 ): Message {
-  const safeConversationId = ensureUuid(
-    conversationId,
-    `conv::${conversationId || generateUuid()}`
-  );
-  const cIdx = memoryConversations.findIndex(
-    (c) => c.id === safeConversationId || c.id === conversationId
-  );
-  const conv = cIdx !== -1 ? memoryConversations[cIdx] : null;
+  // Protection Mass Assignment sur les options de message
+  if (mediaOptions && typeof mediaOptions === 'object') {
+    const allowCheck = validateAllowlistedFields<Record<string, any>>(
+      mediaOptions as Record<string, any>,
+      CHAT_MESSAGE_ALLOWED_FIELDS
+    );
+    if (!allowCheck.ok) {
+      void recordAuditEvent({
+        action: 'MASS_ASSIGNMENT_ATTEMPT',
+        actor_role: sender === 'admin' ? 'SUPER_ADMIN' : sender.toUpperCase(),
+        target_id: normalizeUuidOrNull(conversationId),
+        target_type: 'chat_message',
+        new_value: { rejected_keys: allowCheck.rejectedKeys },
+      });
+      throw new Error(
+        `Champs non autorisés dans le message (${allowCheck.rejectedKeys.join(', ')}).`
+      );
+    }
+  }
+
+  const cleanIncomingConvId = normalizeUuidOrNull(conversationId);
+  let cIdx = cleanIncomingConvId
+    ? memoryConversations.findIndex((c) => c.id === cleanIncomingConvId)
+    : -1;
+  let conv = cIdx !== -1 ? memoryConversations[cIdx] : null;
+
+  const resolvedPharmacyId =
+    normalizeUuidOrNull(mediaOptions?.pharmacyId) ||
+    normalizeUuidOrNull(conv?.pharmacy_id) ||
+    normalizeUuidOrNull(conv?.pharmacie_id) ||
+    normalizeUuidOrNull(conv?.pharmacy_user_id) ||
+    (sender === 'pharma'
+      ? normalizeUuidOrNull(mediaOptions?.senderId)
+      : normalizeUuidOrNull(mediaOptions?.receiverId));
+
+  if (!resolvedPharmacyId) {
+    throw new Error("Pharmacie destinataire invalide ou manquante pour l'envoi du message.");
+  }
+
+  const rawClientCandidate =
+    mediaOptions?.clientId ||
+    conv?.client_id ||
+    conv?.admin_id ||
+    (sender === 'client' ? mediaOptions?.senderId : mediaOptions?.receiverId);
+
+  const resolvedClientId =
+    isSuperAdminId(rawClientCandidate) || sender === 'admin'
+      ? SUPER_ADMIN_UUID
+      : normalizeUuidOrNull(rawClientCandidate) ||
+        (sender === 'client' ? getOrCreateClientId() : null);
+
+  if (!resolvedClientId) {
+    throw new Error("Identifiant client invalide ou manquant pour l'envoi du message.");
+  }
+
+  // Si conversationId est vide/absent, résoudre ou créer d'abord la conversation avec un vrai UUID
+  let safeConversationId = cleanIncomingConvId;
+  if (!safeConversationId) {
+    const existingOrCreated =
+      sender === 'admin' || isSuperAdminId(resolvedClientId)
+        ? getOrCreateSuperAdminConversation(resolvedPharmacyId, resolvedClientId)
+        : getOrCreateConversation(
+            resolvedClientId,
+            resolvedPharmacyId,
+            normalizeUuidOrNull(conv?.pharmacy_user_id) || resolvedPharmacyId
+          );
+    safeConversationId = existingOrCreated.id;
+    cIdx = memoryConversations.findIndex((c) => c.id === safeConversationId);
+    conv = cIdx !== -1 ? memoryConversations[cIdx] : existingOrCreated;
+  }
+
+  if (!isValidUuid(safeConversationId)) {
+    throw new Error('Identifiant de conversation invalide.');
+  }
 
   // 1. Vérification Anti-Harcèlement / Blocage
   if (conv && conv.is_blocked) {
@@ -5354,31 +5458,6 @@ export function addMessage(
   const createdAt = new Date().toISOString();
   const expiresAt = new Date(Date.now() + MS_24_HOURS).toISOString();
 
-  const rawPharmacyCandidate =
-    mediaOptions?.pharmacyId ||
-    conv?.pharmacy_id ||
-    conv?.pharmacie_id ||
-    conv?.pharmacy_user_id ||
-    (sender === 'pharma' ? mediaOptions?.senderId : mediaOptions?.receiverId);
-
-  const resolvedPharmacyId = isValidUuid(rawPharmacyCandidate)
-    ? rawPharmacyCandidate.trim()
-    : ensureUuid(rawPharmacyCandidate, `pharma::${safeConversationId}`);
-
-  const rawClientCandidate =
-    mediaOptions?.clientId ||
-    conv?.client_id ||
-    conv?.admin_id ||
-    (sender === 'client' ? mediaOptions?.senderId : mediaOptions?.receiverId);
-
-  const resolvedClientId = isValidUuid(rawClientCandidate)
-    ? rawClientCandidate.trim()
-    : isSuperAdminId(rawClientCandidate) || sender === 'admin'
-    ? SUPER_ADMIN_UUID
-    : sender === 'client'
-    ? getOrCreateClientId()
-    : ensureUuid(rawClientCandidate, `client::${safeConversationId}`);
-
   const rawSenderCandidate =
     mediaOptions?.senderId ||
     (sender === 'admin'
@@ -5387,13 +5466,11 @@ export function addMessage(
       ? resolvedClientId
       : resolvedPharmacyId);
 
-  const senderId = isValidUuid(rawSenderCandidate)
-    ? rawSenderCandidate.trim()
-    : isSuperAdminId(rawSenderCandidate) || sender === 'admin'
-    ? SUPER_ADMIN_UUID
-    : sender === 'client'
-    ? resolvedClientId
-    : resolvedPharmacyId;
+  const senderId =
+    isSuperAdminId(rawSenderCandidate) || sender === 'admin'
+      ? SUPER_ADMIN_UUID
+      : normalizeUuidOrNull(rawSenderCandidate) ||
+        (sender === 'client' ? resolvedClientId : resolvedPharmacyId);
 
   const rawReceiverCandidate =
     mediaOptions?.receiverId ||
@@ -5401,13 +5478,11 @@ export function addMessage(
       ? resolvedClientId
       : conv?.pharmacy_user_id || resolvedPharmacyId);
 
-  const receiverId = isValidUuid(rawReceiverCandidate)
-    ? rawReceiverCandidate.trim()
-    : isSuperAdminId(rawReceiverCandidate)
-    ? SUPER_ADMIN_UUID
-    : sender === 'pharma'
-    ? resolvedClientId
-    : resolvedPharmacyId;
+  const receiverId =
+    isSuperAdminId(rawReceiverCandidate)
+      ? SUPER_ADMIN_UUID
+      : normalizeUuidOrNull(rawReceiverCandidate) ||
+        (sender === 'pharma' ? resolvedClientId : resolvedPharmacyId);
 
   if (
     sender !== 'admin' &&
@@ -5537,7 +5612,7 @@ export function addMessage(
   }
 
   // 4. Synchronisation Supabase : garantir `conversations` puis INSERT `messages`
-  //    avec conversation_id + sender_id + texte (100% UUID valides, texte NOT NULL)
+  //    avec UNIQUEMENT des UUID valides ou null (JAMAIS de chaîne vide "")
   void (async () => {
     try {
       const sb = getSupabaseClient();
@@ -5546,9 +5621,8 @@ export function addMessage(
         return;
       }
 
-      // Si client authentifié via Supabase Auth, privilégier user.id réel
       let dbClientId = resolvedClientId;
-      let dbSenderId = newMsg.sender_id || senderId;
+      let dbSenderId = normalizeUuidOrNull(newMsg.sender_id) || senderId;
       if (sender === 'client') {
         try {
           const { data: authData } = await sb.auth.getUser();
@@ -5562,17 +5636,25 @@ export function addMessage(
             }
           }
         } catch {
-          // invité : on garde l'UUID généré via crypto.randomUUID()
+          // invité : on garde l'UUID généré
         }
       }
 
-      const finalClientId = ensureUuid(dbClientId, `client::${safeConversationId}`);
-      const finalSenderId = ensureUuid(dbSenderId, `sender::${safeConversationId}`);
-      const finalPharmacyId = ensureUuid(resolvedPharmacyId, `pharma::${safeConversationId}`);
-      const finalReceiverId = ensureUuid(
-        newMsg.receiver_id,
-        sender === 'pharma' ? `client::${finalClientId}` : `pharma::${finalPharmacyId}`
-      );
+      const finalClientId = isSuperAdminId(dbClientId)
+        ? SUPER_ADMIN_UUID
+        : normalizeUuidOrNull(dbClientId);
+      const finalSenderId = isSuperAdminId(dbSenderId)
+        ? SUPER_ADMIN_UUID
+        : normalizeUuidOrNull(dbSenderId);
+      const finalPharmacyId = normalizeUuidOrNull(resolvedPharmacyId);
+      const finalReceiverId = isSuperAdminId(newMsg.receiver_id)
+        ? SUPER_ADMIN_UUID
+        : normalizeUuidOrNull(newMsg.receiver_id);
+
+      if (!finalClientId || !finalSenderId || !finalPharmacyId || !finalReceiverId) {
+        notifyChatError("Impossible d'envoyer le message : identifiant UUID invalide.");
+        return;
+      }
 
       if (
         sender !== 'admin' &&
@@ -5589,6 +5671,8 @@ export function addMessage(
         return;
       }
 
+      const safeConvPharmacyUserId =
+        normalizeUuidOrNull(conv?.pharmacy_user_id) || finalPharmacyId;
       const convToEnsure: Conversation = conv
         ? {
             ...conv,
@@ -5596,14 +5680,14 @@ export function addMessage(
             client_id: finalClientId,
             pharmacy_id: finalPharmacyId,
             pharmacie_id: finalPharmacyId,
-            pharmacy_user_id: ensureUuid(conv.pharmacy_user_id || finalPharmacyId),
+            pharmacy_user_id: safeConvPharmacyUserId,
           }
         : {
             id: safeConversationId,
             client_id: finalClientId,
             pharmacy_id: finalPharmacyId,
             pharmacie_id: finalPharmacyId,
-            pharmacy_user_id: finalPharmacyId,
+            pharmacy_user_id: safeConvPharmacyUserId,
             last_message: summary,
             last_message_at: createdAt,
             unread_count_pharmacy: sender === 'client' ? 1 : 0,
@@ -5613,8 +5697,13 @@ export function addMessage(
           };
 
       const rawTargetConvId = await ensureConversationInDB(convToEnsure);
-      const targetConvId = ensureUuid(rawTargetConvId, `${finalPharmacyId}::${finalClientId}`);
-      const finalMsgId = ensureUuid(newMsg.id);
+      const targetConvId = normalizeUuidOrNull(rawTargetConvId) || safeConversationId;
+      const finalMsgId = normalizeUuidOrNull(newMsg.id) || generateUuid();
+
+      if (!isValidUuid(targetConvId)) {
+        notifyChatError("Impossible de créer la conversation avant l'envoi du message.");
+        return;
+      }
 
       const fullMsgRow = {
         id: finalMsgId,
@@ -5638,7 +5727,7 @@ export function addMessage(
 
       if (msgErr) {
         console.warn(
-          '[EFA CHAT] INSERT messages complet échoué, tentative core (conversation_id + sender_id + texte):',
+          '[EFA CHAT] INSERT messages complet échoué, tentative core:',
           msgErr.message
         );
         const coreMsgRes = await sb.from('messages').insert([
@@ -5675,7 +5764,7 @@ export function addMessage(
       }
 
       if (msgErr) {
-        console.warn('[EFA CHAT] Tentative 4 INSERT messages strict { conversation_id, sender_id, texte }:', msgErr.message);
+        console.warn('[EFA CHAT] Tentative 4 INSERT messages strict:', msgErr.message);
         const res4 = await sb.from('messages').insert([
           {
             conversation_id: targetConvId,
@@ -5821,12 +5910,19 @@ export function blockConversation(
   isReported: boolean,
   reportDetails?: { reason: string; description?: string }
 ): Conversation | null {
-  const cIdx = memoryConversations.findIndex((c) => c.id === conversationId);
+  const safeConvId = normalizeUuidOrNull(conversationId);
+  if (!safeConvId) return null;
+
+  const cIdx = memoryConversations.findIndex((c) => c.id === safeConvId);
   if (cIdx === -1) return null;
+
+  const safeBlockerId = isSuperAdminId(blockerId)
+    ? SUPER_ADMIN_UUID
+    : normalizeUuidOrNull(blockerId);
 
   const now = new Date().toISOString();
   memoryConversations[cIdx].is_blocked = true;
-  memoryConversations[cIdx].blocked_by = blockerId;
+  memoryConversations[cIdx].blocked_by = safeBlockerId || undefined;
   memoryConversations[cIdx].blocked_by_type = blockerType;
   memoryConversations[cIdx].blocked_at = now;
   memoryConversations[cIdx].is_reported = Boolean(isReported);
@@ -5846,8 +5942,8 @@ export function blockConversation(
 
     const newSignalement: Signalement = {
       id: sigId,
-      conversation_id: conversationId,
-      reporter_id: blockerId,
+      conversation_id: safeConvId,
+      reporter_id: safeBlockerId || '',
       reported_id: reportedId,
       reason: reportDetails.reason,
       description: reportDetails.description,
@@ -5863,7 +5959,11 @@ export function blockConversation(
       const sb = getSupabaseClient();
       if (sb) {
         sb.from('signalements')
-          .insert(newSignalement)
+          .insert({
+            ...newSignalement,
+            reporter_id: safeBlockerId,
+            reported_id: normalizeUuidOrNull(reportedId),
+          })
           .then(
             () => {},
             () => {}
@@ -5873,7 +5973,7 @@ export function blockConversation(
             type: 'report_block',
             details: {
               signalement_id: sigId,
-              conversation_id: conversationId,
+              conversation_id: safeConvId,
               reason: reportDetails.reason,
             },
             is_read: false,
@@ -5892,13 +5992,13 @@ export function blockConversation(
       sb.from('conversations')
         .update({
           is_blocked: true,
-          blocked_by: blockerId,
+          blocked_by: safeBlockerId,
           blocked_by_type: blockerType,
           blocked_at: now,
           is_reported: Boolean(isReported),
           updated_at: now,
         })
-        .eq('id', conversationId)
+        .eq('id', safeConvId)
         .then(
           () => {},
           () => {}
@@ -5910,10 +6010,10 @@ export function blockConversation(
     try {
       realtimeBus.postMessage({
         type: 'BLOCK_UPDATE',
-        conversationId,
+        conversationId: safeConvId,
         isBlocked: true,
         blockedByType: blockerType,
-        blockedBy: blockerId,
+        blockedBy: safeBlockerId || undefined,
       });
     } catch {}
   }
@@ -5925,7 +6025,9 @@ export function blockConversation(
 export function unblockConversation(
   conversationId: string
 ): Conversation | null {
-  const cIdx = memoryConversations.findIndex((c) => c.id === conversationId);
+  const safeConvId = normalizeUuidOrNull(conversationId);
+  if (!safeConvId) return null;
+  const cIdx = memoryConversations.findIndex((c) => c.id === safeConvId);
   if (cIdx === -1) return null;
 
   const now = new Date().toISOString();
@@ -5948,7 +6050,7 @@ export function unblockConversation(
           is_reported: false,
           updated_at: now,
         })
-        .eq('id', conversationId)
+        .eq('id', safeConvId)
         .then(
           () => {},
           () => {}
@@ -6663,7 +6765,7 @@ export async function fetchPharmacyStats(
         .select('id, pharmacy_id, client_id, conversation_id, type, date, created_at')
         .order('created_at', { ascending: false });
 
-      if (pharmacieId && pharmacieId !== 'global') {
+      if (pharmacieId && pharmacieId !== 'global' && isValidUuid(pharmacieId)) {
         query = query.eq('pharmacy_id', pharmacieId);
       }
 
@@ -6716,13 +6818,16 @@ export function recordClientContact(
   type: PharmacyStatType = 'chat',
   options?: { clientId?: string; conversationId?: string }
 ): number {
-  const cleanPharmaId = (pharmacieId || '').trim();
+  const cleanPharmaId = normalizeUuidOrNull(pharmacieId);
   if (!cleanPharmaId) return 0;
+
+  const safeClientId = normalizeUuidOrNull(options?.clientId);
+  const safeConversationId = normalizeUuidOrNull(options?.conversationId);
 
   if (
     isSuperAdminId(options?.clientId) ||
     isOwnPharmacy(undefined, cleanPharmaId) ||
-    isSelfChatAttempt(options?.clientId, cleanPharmaId, undefined, 'client')
+    isSelfChatAttempt(safeClientId || undefined, cleanPharmaId, undefined, 'client')
   ) {
     return 0;
   }
@@ -6731,7 +6836,7 @@ export function recordClientContact(
   const todayStr = nowIso.slice(0, 10);
 
   if (type === 'chat') {
-    const dedupeKey = `${cleanPharmaId}::${options?.conversationId || options?.clientId || 'chat'}::${todayStr}`;
+    const dedupeKey = `${cleanPharmaId}::${safeConversationId || safeClientId || 'chat'}::${todayStr}`;
     if (recordedChatContactKeys.has(dedupeKey)) {
       const existingDaily = memoryStats.find(
         (s) => s.pharmacie_id === cleanPharmaId && s.date === todayStr
@@ -6745,8 +6850,8 @@ export function recordClientContact(
   memoryStatEvents.unshift({
     id: eventId,
     pharmacy_id: cleanPharmaId,
-    client_id: options?.clientId || null,
-    conversation_id: options?.conversationId || null,
+    client_id: safeClientId,
+    conversation_id: safeConversationId,
     type,
     date: todayStr,
     created_at: nowIso,
@@ -6768,8 +6873,8 @@ export function recordClientContact(
           {
             id: eventId,
             pharmacy_id: cleanPharmaId,
-            client_id: options?.clientId || null,
-            conversation_id: options?.conversationId || null,
+            client_id: safeClientId,
+            conversation_id: safeConversationId,
             type,
             date: todayStr,
           },

@@ -102,6 +102,44 @@ export const CLIENT_SELF_FIELDS = new Set<string>([
   'email',
 ]);
 
+export const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function normalizeUuidOrNull(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || !UUID_REGEX.test(trimmed)) return null;
+  return trimmed;
+}
+
+export const CHAT_MESSAGE_ALLOWED_FIELDS = new Set<string>([
+  'conversation_id',
+  'conversationId',
+  'pharmacy_id',
+  'pharmacyId',
+  'client_id',
+  'clientId',
+  'sender_id',
+  'senderId',
+  'receiver_id',
+  'receiverId',
+  'sender_type',
+  'senderType',
+  'sender',
+  'texte',
+  'type',
+  'media_url',
+  'audio_duration',
+  'idOverride',
+  'delivery_status',
+]);
+
+export const ADMIN_VALIDATE_PHARMACY_FIELDS = new Set<string>([
+  'status',
+  'validated_at',
+  'updated_at',
+]);
+
 export const PHARMACY_FORBIDDEN_PRIVILEGE_FIELDS = new Set<string>([
   'id',
   'user_id',

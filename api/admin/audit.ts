@@ -287,6 +287,8 @@ export default async function handler(req: any, res: any) {
     const ALLOWED_ACTIONS = new Set([
       'LOGIN',
       'LOGIN_FAILED',
+      'CLIENT_REGISTER',
+      'CLIENT_LOGIN',
       'VALIDATE_PHARMACY',
       'REJECT_PHARMACY',
       'CHANGE_PLAN',
@@ -303,8 +305,13 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    // Toutes les actions hors alerte MASS_ASSIGNMENT_ATTEMPT exigent un JWT Super Admin valide
-    if (action !== 'MASS_ASSIGNMENT_ATTEMPT' && !authCheck.valid) {
+    // Toutes les actions d'administration exigent un JWT Super Admin valide
+    const PUBLIC_AUDIT_ACTIONS = new Set([
+      'MASS_ASSIGNMENT_ATTEMPT',
+      'CLIENT_REGISTER',
+      'CLIENT_LOGIN',
+    ]);
+    if (!PUBLIC_AUDIT_ACTIONS.has(action) && !authCheck.valid) {
       return res.status(401).json({
         success: false,
         error: 'Authentification Super Admin requise.',

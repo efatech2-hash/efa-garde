@@ -3,6 +3,8 @@ import { supabase, isSupabaseConfigured } from '../lib/supabase';
 export type AuditActionType =
   | 'LOGIN'
   | 'LOGIN_FAILED'
+  | 'CLIENT_REGISTER'
+  | 'CLIENT_LOGIN'
   | 'VALIDATE_PHARMACY'
   | 'REJECT_PHARMACY'
   | 'CHANGE_PLAN'
@@ -78,14 +80,18 @@ export async function recordAuditEvent(params: {
     // Fallback RPC si /api/admin/audit est indisponible hors ligne ou en dev pure client
   }
 
-  if (params.action === 'MASS_ASSIGNMENT_ATTEMPT') {
+  if (
+    params.action === 'MASS_ASSIGNMENT_ATTEMPT' ||
+    params.action === 'CLIENT_REGISTER' ||
+    params.action === 'CLIENT_LOGIN'
+  ) {
     try {
       if (isSupabaseConfigured && supabase) {
         const { error } = await supabase.rpc('log_audit_event', {
           p_actor_id: params.actor_id || null,
-          p_actor_role: params.actor_role || 'USER',
+          p_actor_role: params.actor_role || (params.action.startsWith('CLIENT_') ? 'CLIENT' : 'USER'),
           p_actor_email: params.actor_email || null,
-          p_action: 'MASS_ASSIGNMENT_ATTEMPT',
+          p_action: params.action,
           p_target_id: params.target_id || null,
           p_target_type: params.target_type || null,
           p_old_value: params.old_value || null,
