@@ -38,14 +38,49 @@ import {
 import { isSuperAdminSessionActive } from '../lib/adminAuth';
 import { recordAuditEvent } from './auditService';
 
-export async function mutatePharmacyViaAdminApi(
+export interface AdminApiMutationResult {
+  ok: boolean;
+  status?: number;
+  pharmacy?: any;
+  error?: string;
+  code?: string;
+  details?: string;
+  hint?: string;
+}
+
+export function formatSupabaseErrorDetails(
+  err: {
+    error?: any;
+    message?: any;
+    code?: any;
+    details?: any;
+    hint?: any;
+  } | null | undefined
+): string {
+  if (!err) return 'Erreur inconnue';
+  const base = String(err.error || err.message || 'Erreur Supabase').trim();
+  const extra = [
+    err.code ? `code=${err.code}` : '',
+    err.details ? `détails=${err.details}` : '',
+    err.hint ? `indice=${err.hint}` : '',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+  return extra ? `${base} (${extra})` : base;
+}
+
+export async function mutatePharmacyViaAdminApiDetailed(
   pharmacyId: string,
   patch: Record<string, any>,
   auditAction: 'VALIDATE_PHARMACY' | 'REJECT_PHARMACY' | 'CHANGE_PLAN' | 'UPDATE_PHARMACY' | 'DELETE_PHARMACY'
-): Promise<boolean> {
-  if (typeof window === 'undefined') return false;
+): Promise<AdminApiMutationResult> {
+  if (typeof window === 'undefined') {
+    return { ok: false, error: 'Environnement navigateur requis.' };
+  }
   const token = localStorage.getItem('super_admin_token');
-  if (!token) return false;
+  if (!token) {
+    return { ok: false, status: 401, error: 'Jeton Super Admin manquant (reconnectez-vous).' };
+  }
   try {
     const res = await fetch('/api/admin/pharmacies', {
       method: 'POST',
@@ -55,9 +90,95 @@ export async function mutatePharmacyViaAdminApi(
       },
       body: JSON.stringify({ pharmacyId, patch, auditAction }),
     });
-    return res.ok;
-  } catch {
-    return false;
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) {
+      return {
+        ok: false,
+        status: res.status,
+        error: data?.error || `HTTP ${res.status}`,
+        code: data?.code,
+        details: data?.details,
+        hint: data?.hint,
+      };
+    }
+    return {
+      ok: true,
+      status: res.status,
+      pharmacy: data?.pharmacy || null,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 0,
+      error: err?.message || 'Erreur réseau /api/admin/pharmacies',
+    };
+  }
+}
+
+export async function mutatePharmacyViaAdminApi(
+  pharmacyId: string,
+  patch: Record<string, any>,
+  auditAction: 'VALIDATE_PHARMACY' | 'REJECT_PHARMACY' | 'CHANGE_PLAN' | 'UPDATE_PHARMACY' | 'DELETE_PHARMACY'
+): Promise<boolean> {
+  const res = await mutatePharmacyViaAdminApiDetailed(pharmacyId, patch, auditAction);
+  if (!res.ok) {
+    console.error('[EFA ADMIN API] Erreur mutation pharmacie:', {
+      pharmacyId,
+      auditAction,
+      ...res,
+    });
+  }
+  return res.ok;
+}
+
+export async function activateSubscriptionViaAdminApi(
+  pharmacyId: string,
+  planType: string,
+  durationDays?: number
+): Promise<AdminApiMutationResult> {
+  if (typeof window === 'undefined') {
+    return { ok: false, error: 'Environnement navigateur requis.' };
+  }
+  const token = localStorage.getItem('super_admin_token');
+  if (!token) {
+    return { ok: false, status: 401, error: 'Jeton Super Admin manquant (reconnectez-vous).' };
+  }
+  try {
+    const res = await fetch('/api/admin/pharmacies', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        mode: 'activate_subscription',
+        pharmacyId,
+        planType,
+        durationDays,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success) {
+      return {
+        ok: false,
+        status: res.status,
+        error: data?.error || `HTTP ${res.status}`,
+        code: data?.code,
+        details: data?.details,
+        hint: data?.hint,
+      };
+    }
+    return {
+      ok: true,
+      status: res.status,
+      pharmacy: data?.pharmacy || null,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 0,
+      error: err?.message || 'Erreur réseau /api/admin/pharmacies',
+    };
   }
 }
 
@@ -2202,45 +2323,42 @@ export async function setPharmacySubscriptionStatusSuperAdmin(
     };
   }
 
-  try {
-    const payload: Record<string, any> = {
-      subscription_status: status,
-      is_active: true,
-      updated_at: now,
-    };
-    if (status === 'ACTIVE' && nextEndAt) {
-      payload.subscription_end_at = nextEndAt;
-    }
-
-    const rpcOk = await mutatePharmacyViaAdminApi(pharmacyId, payload, 'CHANGE_PLAN');
-    if (!rpcOk) {
-      const sb = getSupabaseClient();
-      if (sb && isValidUuid(pharmacyId)) {
-        const { error } = await sb
-          .from('pharmacies')
-          .update(payload)
-          .eq('id', pharmacyId);
-        if (error) {
-          await sb
-            .from('pharmacies')
-            .update({ subscription_status: status })
-            .eq('id', pharmacyId);
-        }
-      }
-      void recordAuditEvent({
-        action: 'CHANGE_PLAN',
-        target_id: pharmacyId,
-        target_type: 'pharmacy',
-        old_value: { subscription_status: oldStatus || null },
-        new_value: { subscription_status: status },
-      });
-    }
-  } catch (err) {
-    console.warn('[EFA] setPharmacySubscriptionStatusSuperAdmin error:', err);
+  const payload: Record<string, any> = {
+    subscription_status: status,
+    is_active: true,
+    updated_at: now,
+  };
+  if (status === 'ACTIVE' && nextEndAt) {
+    payload.subscription_end_at = nextEndAt;
   }
 
-  notifyChange();
-  return idx >= 0 ? memoryPharmacies[idx] : null;
+  const apiRes = await mutatePharmacyViaAdminApiDetailed(pharmacyId, payload, 'CHANGE_PLAN');
+  if (!apiRes.ok) {
+    let sbErr: any = null;
+    const sb = getSupabaseClient();
+    if (sb && isValidUuid(pharmacyId)) {
+      const { error } = await sb
+        .from('pharmacies')
+        .update(payload)
+        .eq('id', pharmacyId);
+      sbErr = error;
+    }
+    const detailMsg = formatSupabaseErrorDetails(sbErr || apiRes);
+    console.error('[EFA] setPharmacySubscriptionStatusSuperAdmin failed:', {
+      pharmacyId,
+      status,
+      apiRes,
+      sbErr,
+    });
+    throw new Error(detailMsg);
+  }
+
+  if (apiRes.pharmacy) {
+    syncPharmacyMemory(apiRes.pharmacy);
+  } else {
+    notifyChange();
+  }
+  return idx >= 0 ? memoryPharmacies[idx] : apiRes.pharmacy || null;
 }
 
 export async function rejectPharmacySuperAdmin(id: string): Promise<boolean> {
@@ -2579,8 +2697,9 @@ export async function activateSubscriptionInDB(
       target_type: 'activate_subscription',
       new_value: { attempted_plan_type: options?.planType },
     });
-    return null;
+    throw new Error('Session Super Admin expirée ou invalide. Veuillez vous reconnecter.');
   }
+
   const prevPharma = memoryPharmacies.find((p) => p.id === pharmacyId);
   const { planType } = options;
   const now = new Date();
@@ -2632,254 +2751,89 @@ export async function activateSubscriptionInDB(
     updated_at: nowIso,
   };
 
-  try {
-    const client = getSupabaseClient();
-    if (client && isValidUuid(pharmacyId)) {
-      const protectedCols = new Set([
-        'is_active',
-        'subscription_status',
-        'subscription_plan',
-        'plan',
-        'subscription_start_at',
-        'subscription_end_at',
-        'is_premium',
-        'etoile_doree',
-      ]);
-      const updatePayload: Record<string, any> = {
-        ...updates,
-        badge: isPremium ? 'POPULAIRE' : null,
-      };
-      Object.keys(updatePayload).forEach((k) => {
-        if (updatePayload[k] === undefined) {
-          delete updatePayload[k];
-        }
+  // 1. Appel sécurisé via /api/admin/pharmacies (mode atomique activate_subscription)
+  const apiRes = await activateSubscriptionViaAdminApi(
+    pharmacyId,
+    planType,
+    options.durationDays
+  );
+
+  if (!apiRes.ok) {
+    console.error('[EFA GARDE] Échec activation abonnement via API Super Admin:', {
+      pharmacyId,
+      planType,
+      ...apiRes,
+    });
+
+    // Tentative secondaire via mode mutate générique uniquement si l'endpoint activate_subscription n'était pas encore déployé
+    const updatePayload: Record<string, any> = {
+      ...updates,
+      badge: isPremium ? 'POPULAIRE' : null,
+    };
+    Object.keys(updatePayload).forEach((k) => {
+      if (updatePayload[k] === undefined) {
+        delete updatePayload[k];
+      }
+    });
+
+    const mutateFallback = await mutatePharmacyViaAdminApiDetailed(
+      pharmacyId,
+      updatePayload,
+      'CHANGE_PLAN'
+    );
+
+    if (!mutateFallback.ok) {
+      // Journaliser l'erreur exacte complète (message + code + details + hint) et la propager à l'UI
+      const detailedError = formatSupabaseErrorDetails({
+        error: apiRes.error || mutateFallback.error,
+        code: apiRes.code || mutateFallback.code,
+        details: apiRes.details || mutateFallback.details,
+        hint: apiRes.hint || mutateFallback.hint,
       });
-
-      let phErr: any = null;
-      const rpcOk = await mutatePharmacyViaAdminApi(pharmacyId, updatePayload, 'CHANGE_PLAN');
-      if (!rpcOk) {
-        for (let attempt = 0; attempt < 15; attempt++) {
-          const res = await client
-            .from('pharmacies')
-            .update(updatePayload)
-            .eq('id', pharmacyId);
-          phErr = res.error;
-          if (!phErr) break;
-          const msg = String(phErr.message || '');
-          const match =
-            msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]? of relation/i) ||
-            msg.match(/Could not find the ['"]?([a-zA-Z0-9_]+)['"]? column/i);
-          const missingCol = match?.[1];
-          if (missingCol && missingCol in updatePayload && !protectedCols.has(missingCol)) {
-            delete updatePayload[missingCol];
-            continue;
-          }
-          break;
-        }
-
-        if (phErr) {
-          console.warn(
-            '[EFA GARDE] UPDATE pharmacies complet échoué, fallback essentiel:',
-            phErr.message
-          );
-          const { error: minPhErr } = await client
-            .from('pharmacies')
-            .update({
-              is_active: true,
-              is_pending: false,
-              subscription_status: 'ACTIVE',
-              subscription_plan: isPremium ? 'premium' : 'basic',
-              plan: exactPlanValue,
-              subscription_end_at: endIso,
-              etoile_doree: isPremium,
-              is_premium: isPremium,
-              updated_at: nowIso,
-            })
-            .eq('id', pharmacyId);
-          if (minPhErr) {
-            const { error: lastResErr } = await client
-              .from('pharmacies')
-              .update({
-                is_active: true,
-                subscription_status: 'ACTIVE',
-                plan: exactPlanValue,
-                etoile_doree: isPremium,
-                is_premium: isPremium,
-              })
-              .eq('id', pharmacyId);
-            if (lastResErr) {
-              console.error(
-                '[EFA GARDE] Erreur UPDATE pharmacies (abonnement):',
-                lastResErr
-              );
-              return null;
-            }
-          }
-        }
-        void recordAuditEvent({
-          action: 'CHANGE_PLAN',
-          target_id: pharmacyId,
-          target_type: 'pharmacy',
-          old_value: prevPharma
-            ? {
-                plan: prevPharma.plan,
-                subscription_status: prevPharma.subscription_status,
-                subscription_end_at: prevPharma.subscription_end_at || null,
-              }
-            : null,
-          new_value: {
-            plan: exactPlanValue,
-            subscription_status: 'ACTIVE',
-            subscription_end_at: endIso,
-            prix: exactPrix,
-          },
-        });
-      }
-
-      const currentPharma = memoryPharmacies.find((p) => p.id === pharmacyId);
-      const pharmaNom = currentPharma?.nom || 'Pharmacie';
-
-      let existingAbnRows: Array<{ id: string; created_at?: string }> = [];
-      const byPharmacieRes = await client
-        .from('abonnements')
-        .select('id, created_at')
-        .eq('pharmacie_id', pharmacyId)
-        .order('created_at', { ascending: false });
-
-      if (!byPharmacieRes.error && Array.isArray(byPharmacieRes.data)) {
-        existingAbnRows = byPharmacieRes.data as Array<{ id: string; created_at?: string }>;
-      } else {
-        const byPharmacyRes = await client
-          .from('abonnements')
-          .select('id, created_at')
-          .eq('pharmacy_id', pharmacyId)
-          .order('created_at', { ascending: false });
-        if (!byPharmacyRes.error && Array.isArray(byPharmacyRes.data)) {
-          existingAbnRows = byPharmacyRes.data as Array<{ id: string; created_at?: string }>;
-        }
-      }
-
-      const targetAbnId = existingAbnRows[0]?.id || null;
-
-      if (existingAbnRows.length > 1 && targetAbnId) {
-        const obsoleteIds = existingAbnRows
-          .slice(1)
-          .map((r) => r.id)
-          .filter(Boolean);
-        if (obsoleteIds.length > 0) {
-          await client
-            .from('abonnements')
-            .update({ statut: 'remplace', expire_le: nowIso, updated_at: nowIso })
-            .in('id', obsoleteIds);
-        }
-      }
-
-      if (targetAbnId) {
-        const { error: abnUpdErr } = await client
-          .from('abonnements')
-          .update({
-            pharmacie_id: pharmacyId,
-            pharmacy_id: pharmacyId,
-            nom_pharmacie: pharmaNom,
-            plan: abnPlanName,
-            statut: 'paye_valide',
-            montant: exactPrix,
-            date_debut: nowIso,
-            expire_le: endIso,
-            validated_at: nowIso,
-            updated_at: nowIso,
-          })
-          .eq('id', targetAbnId);
-        if (abnUpdErr) {
-          console.warn(
-            '[EFA GARDE] UPDATE abonnements complet échoué, tentative minimale:',
-            abnUpdErr.message
-          );
-          const { error: minAbnErr } = await client
-            .from('abonnements')
-            .update({
-              pharmacie_id: pharmacyId,
-              statut: 'paye_valide',
-              plan: abnPlanName,
-              montant: exactPrix,
-              expire_le: endIso,
-            })
-            .eq('id', targetAbnId);
-          if (minAbnErr) {
-            console.error('[EFA GARDE] Erreur UPDATE abonnements:', minAbnErr);
-          }
-        }
-      } else {
-        const abnId = generateUuid();
-        const abnPayload = {
-          id: abnId,
-          pharmacie_id: pharmacyId,
-          pharmacy_id: pharmacyId,
-          entreprise_id: pharmacyId,
-          nom_pharmacie: pharmaNom,
-          plan: abnPlanName,
-          statut: 'paye_valide',
-          montant: exactPrix,
-          date_debut: nowIso,
-          expire_le: endIso,
-          validated_at: nowIso,
-          created_at: nowIso,
-          updated_at: nowIso,
-        };
-        const { error: abnInsertErr } = await client
-          .from('abonnements')
-          .insert([abnPayload]);
-        if (abnInsertErr) {
-          console.warn(
-            '[EFA GARDE] INSERT abonnements complet échoué, tentative minimale:',
-            abnInsertErr.message
-          );
-          const { error: minErr } = await client.from('abonnements').insert([
-            {
-              id: abnId,
-              pharmacie_id: pharmacyId,
-              nom_pharmacie: pharmaNom,
-              plan: abnPlanName,
-              statut: 'paye_valide',
-              montant: exactPrix,
-              date_debut: nowIso,
-              expire_le: endIso,
-            },
-          ]);
-          if (minErr) {
-            console.error('[EFA GARDE] Erreur INSERT abonnements:', minErr);
-          }
-        }
-      }
-
-      memoryDemandesAbonnement = memoryDemandesAbonnement.filter(
-        (d) => d.pharmacie_id !== pharmacyId && d.pharmacy_id !== pharmacyId
-      );
-      memoryDemandesAbonnement.unshift({
-        id: targetAbnId || generateUuid(),
-        nom_pharmacie: pharmaNom,
-        telephone: currentPharma?.tel || currentPharma?.phone || '',
-        email: currentPharma?.email_pro,
-        montant: exactPrix,
-        plan: abnPlanName,
-        statut: 'paye_valide',
-        created_at: nowIso,
-        validated_at: nowIso,
-        expire_le: endIso,
-        pharmacy_id: pharmacyId,
-        pharmacie_id: pharmacyId,
+      console.error('[EFA GARDE] Échec définitif activation abonnement:', {
+        pharmacyId,
+        planType,
+        apiRes,
+        mutateFallback,
       });
+      throw new Error(detailedError);
     }
-  } catch (err) {
-    console.error('[EFA GARDE] Failed to update DB:', err);
-    return null;
+
+    if (mutateFallback.pharmacy) {
+      syncPharmacyMemory(mutateFallback.pharmacy);
+    }
+  } else if (apiRes.pharmacy) {
+    syncPharmacyMemory(apiRes.pharmacy);
   }
+
+  const currentPharma = memoryPharmacies.find((p) => p.id === pharmacyId) || prevPharma;
+  const pharmaNom = currentPharma?.nom || 'Pharmacie';
+
+  memoryDemandesAbonnement = memoryDemandesAbonnement.filter(
+    (d) => d.pharmacie_id !== pharmacyId && d.pharmacy_id !== pharmacyId
+  );
+  memoryDemandesAbonnement.unshift({
+    id: generateUuid(),
+    nom_pharmacie: pharmaNom,
+    telephone: currentPharma?.tel || currentPharma?.phone || '',
+    email: currentPharma?.email_pro,
+    montant: exactPrix,
+    plan: abnPlanName,
+    statut: 'paye_valide',
+    created_at: nowIso,
+    validated_at: nowIso,
+    expire_le: endIso,
+    pharmacy_id: pharmacyId,
+    pharmacie_id: pharmacyId,
+  });
 
   let updated: Pharmacie | null = null;
   const idx = memoryPharmacies.findIndex((p) => p.id === pharmacyId);
   if (idx >= 0) {
     memoryPharmacies[idx] = { ...memoryPharmacies[idx], ...updates };
     updated = memoryPharmacies[idx];
+  } else if (apiRes.pharmacy) {
+    updated = syncPharmacyMemory(apiRes.pharmacy);
   } else {
     updated = await fetchPharmacyById(pharmacyId);
     if (updated) {
@@ -3757,6 +3711,42 @@ export function isOwnPharmacy(
   return false;
 }
 
+function normalizeMessageSender(
+  rawSender: any,
+  rawSenderType: any,
+  senderId?: string | null,
+  pharmaIds?: Array<string | null | undefined>
+): 'client' | 'pharma' | 'admin' {
+  const raw = String(rawSender || rawSenderType || '').trim().toLowerCase();
+  if (raw === 'pharma' || raw === 'pharmacy' || raw === 'pharmacien') {
+    return 'pharma';
+  }
+  if (raw === 'admin' || raw === 'super_admin' || raw === 'system') {
+    return 'admin';
+  }
+  if (raw === 'client') {
+    return 'client';
+  }
+  const sid = String(senderId || '').trim();
+  if (
+    sid &&
+    Array.isArray(pharmaIds) &&
+    pharmaIds.some((pid) => pid && pid.trim() === sid)
+  ) {
+    return 'pharma';
+  }
+  if (isSuperAdminId(sid)) {
+    return 'admin';
+  }
+  return 'client';
+}
+
+function extractMessageBodyText(rawMsg: any): string {
+  if (!rawMsg || typeof rawMsg !== 'object') return '';
+  const body = rawMsg.texte ?? rawMsg.text ?? rawMsg.content ?? '';
+  return String(body ?? '');
+}
+
 export function isSelfChatAttempt(
   clientId?: string | null,
   pharmacieId?: string | null,
@@ -3805,10 +3795,9 @@ export function isSelfChatAttempt(
       return true;
     }
   } else if (sender === 'pharma') {
+    // IMPORTANT : ne jamais comparer cleanClient avec ctx.authUserId (localStorage.client_id),
+    // sinon un navigateur ayant déjà testé la vue client bloque les réponses de la pharmacie.
     if (ctx.isPharmaUser && ctx.pharmacyId && cleanClient && cleanClient === ctx.pharmacyId) {
-      return true;
-    }
-    if (ctx.isPharmaUser && ctx.authUserId && cleanClient && cleanClient === ctx.authUserId) {
       return true;
     }
   }
@@ -4682,9 +4671,13 @@ export async function fetchConversations(
           const validScopePharmaId = normalizeUuidOrNull(pharmacieId);
           const validScopeClientId = normalizeUuidOrNull(clientId);
           if (validScopePharmaId) {
-            msgQuery = msgQuery.eq('pharmacy_id', validScopePharmaId);
+            msgQuery = msgQuery.or(
+              `pharmacy_id.eq.${validScopePharmaId},sender_id.eq.${validScopePharmaId},receiver_id.eq.${validScopePharmaId}`
+            );
           } else if (validScopeClientId) {
-            msgQuery = msgQuery.eq('client_id', validScopeClientId);
+            msgQuery = msgQuery.or(
+              `client_id.eq.${validScopeClientId},sender_id.eq.${validScopeClientId},receiver_id.eq.${validScopeClientId}`
+            );
           }
           let { data: recentMsgs, error: msgFetchErr } = await msgQuery.order(
             'created_at',
@@ -4696,7 +4689,12 @@ export async function fetchConversations(
             if (validScopePharmaId) fbQ = fbQ.eq('pharmacy_id', validScopePharmaId);
             else if (validScopeClientId) fbQ = fbQ.eq('client_id', validScopeClientId);
             const fallbackMsgs = await fbQ;
-            recentMsgs = fallbackMsgs.data;
+            if (!fallbackMsgs.error) {
+              recentMsgs = fallbackMsgs.data;
+            } else if (validScopePharmaId || validScopeClientId) {
+              const broadFb = await sb.from('messages').select('*').gte('created_at', cutoff24h);
+              recentMsgs = broadFb.data;
+            }
           }
 
           if (Array.isArray(recentMsgs)) {
@@ -4705,17 +4703,12 @@ export async function fetchConversations(
             if (!cId) continue;
 
             const existingConv = merged.find((c) => c.id === cId);
-            const deducedSender: 'client' | 'pharma' | 'admin' =
-              rawM.sender ||
-              rawM.sender_type ||
-              (rawM.sender_id &&
-              (rawM.sender_id === rawM.pharmacy_id ||
-                rawM.sender_id === existingConv?.pharmacy_id ||
-                rawM.sender_id === existingConv?.pharmacy_user_id)
-                ? 'pharma'
-                : isSuperAdminId(rawM.sender_id)
-                ? 'admin'
-                : 'client');
+            const deducedSender = normalizeMessageSender(
+              rawM.sender,
+              rawM.sender_type,
+              rawM.sender_id,
+              [rawM.pharmacy_id, existingConv?.pharmacy_id, existingConv?.pharmacy_user_id]
+            );
 
             const mObj: Message = {
               id: String(rawM.id || generateUuid()),
@@ -4724,9 +4717,10 @@ export async function fetchConversations(
               client_id: rawM.client_id || existingConv?.client_id,
               sender_id: rawM.sender_id,
               receiver_id: rawM.receiver_id,
-              sender_type: rawM.sender_type || deducedSender,
+              sender_type:
+                rawM.sender_type === 'pharmacy' ? 'pharma' : rawM.sender_type || deducedSender,
               sender: deducedSender,
-              texte: String(rawM.texte ?? ''),
+              texte: extractMessageBodyText(rawM),
               type: rawM.type || 'text',
               media_url: rawM.media_url,
               audio_duration: rawM.audio_duration,
@@ -5033,7 +5027,8 @@ async function ensureConversationInDB(conv: Conversation): Promise<string> {
 export function getOrCreateConversation(
   clientId: string,
   pharmacieId: string,
-  pharmacyUserId?: string
+  pharmacyUserId?: string,
+  callerRole: 'client' | 'pharma' | 'admin' = 'client'
 ): Conversation {
   const safeClientId = isValidUuid(clientId)
     ? clientId.trim()
@@ -5047,7 +5042,7 @@ export function getOrCreateConversation(
     ? pharmacyUserId.trim()
     : safePharmacyId;
 
-  if (isSelfChatAttempt(safeClientId, safePharmacyId, safePharmacyUserId, 'client')) {
+  if (isSelfChatAttempt(safeClientId, safePharmacyId, safePharmacyUserId, callerRole)) {
     throw new Error('auto-chat interdit');
   }
 
@@ -5282,23 +5277,19 @@ export async function fetchMessages(
         const conv = memoryConversations.find((c) => c.id === conversationId);
         const msgs = (data as any[])
           .map((m) => {
-            const deducedSender: 'client' | 'pharma' | 'admin' =
-              m.sender ||
-              m.sender_type ||
-              (m.sender_id &&
-              (m.sender_id === m.pharmacy_id ||
-                m.sender_id === conv?.pharmacy_id ||
-                m.sender_id === conv?.pharmacy_user_id)
-                ? 'pharma'
-                : isSuperAdminId(m.sender_id)
-                ? 'admin'
-                : 'client');
+            const deducedSender = normalizeMessageSender(
+              m.sender,
+              m.sender_type,
+              m.sender_id,
+              [m.pharmacy_id, conv?.pharmacy_id, conv?.pharmacy_user_id]
+            );
             return {
               ...m,
               pharmacy_id: m.pharmacy_id || conv?.pharmacy_id,
               client_id: m.client_id || conv?.client_id,
+              sender_type: m.sender_type === 'pharmacy' ? 'pharma' : m.sender_type || deducedSender,
               sender: deducedSender,
-              texte: String(m.texte ?? ''),
+              texte: extractMessageBodyText(m),
             };
           })
           .filter((m) => !isMessageExpired(m))
@@ -5418,7 +5409,8 @@ export function addMessage(
         : getOrCreateConversation(
             resolvedClientId,
             resolvedPharmacyId,
-            normalizeUuidOrNull(conv?.pharmacy_user_id) || resolvedPharmacyId
+            normalizeUuidOrNull(conv?.pharmacy_user_id) || resolvedPharmacyId,
+            sender
           );
     safeConversationId = existingOrCreated.id;
     cIdx = memoryConversations.findIndex((c) => c.id === safeConversationId);
@@ -5705,16 +5697,20 @@ export function addMessage(
         return;
       }
 
-      const fullMsgRow = {
+      const normalizedSenderType =
+        newMsg.sender_type === ('pharmacy' as any) ? 'pharma' : newMsg.sender_type;
+      const fullMsgRow: Record<string, any> = {
         id: finalMsgId,
         conversation_id: targetConvId,
         sender_id: finalSenderId,
         pharmacy_id: finalPharmacyId,
         client_id: finalClientId,
         receiver_id: finalReceiverId,
-        sender_type: newMsg.sender_type,
+        sender_type: normalizedSenderType,
         sender: newMsg.sender,
         texte: safeTexte,
+        text: safeTexte,
+        content: safeTexte,
         type: newMsg.type,
         media_url: newMsg.media_url || null,
         audio_duration: newMsg.audio_duration || null,
@@ -5723,7 +5719,27 @@ export function addMessage(
         expires_at: newMsg.expires_at,
       };
 
-      let { error: msgErr } = await sb.from('messages').insert([fullMsgRow]);
+      let msgErr: any = null;
+      const insertCandidate: Record<string, any> = { ...fullMsgRow };
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const res = await sb.from('messages').insert([insertCandidate]);
+        msgErr = res.error;
+        if (!msgErr) break;
+        const errMsg = String(msgErr.message || '');
+        const missingMatch =
+          errMsg.match(/Could not find the ['"]?([a-zA-Z0-9_]+)['"]? column/i) ||
+          errMsg.match(/column ['"]?([a-zA-Z0-9_]+)['"]? of relation/i);
+        const missingCol = missingMatch?.[1];
+        if (
+          missingCol &&
+          missingCol in insertCandidate &&
+          !['conversation_id', 'sender_id'].includes(missingCol)
+        ) {
+          delete insertCandidate[missingCol];
+          continue;
+        }
+        break;
+      }
 
       if (msgErr) {
         console.warn(
@@ -5740,6 +5756,8 @@ export function addMessage(
             receiver_id: finalReceiverId,
             sender: newMsg.sender,
             texte: safeTexte,
+            text: safeTexte,
+            content: safeTexte,
             type: newMsg.type,
             created_at: newMsg.created_at,
           },
@@ -5748,7 +5766,7 @@ export function addMessage(
       }
 
       if (msgErr) {
-        console.warn('[EFA CHAT] Tentative 3 INSERT messages (sans id/type):', msgErr.message);
+        console.warn('[EFA CHAT] Tentative 3 INSERT messages (compat text/content):', msgErr.message);
         const res3 = await sb.from('messages').insert([
           {
             conversation_id: targetConvId,
@@ -5756,7 +5774,8 @@ export function addMessage(
             pharmacy_id: finalPharmacyId,
             client_id: finalClientId,
             sender: newMsg.sender,
-            texte: safeTexte,
+            text: safeTexte,
+            content: safeTexte,
             created_at: newMsg.created_at,
           },
         ]);
@@ -5769,7 +5788,7 @@ export function addMessage(
           {
             conversation_id: targetConvId,
             sender_id: finalSenderId,
-            texte: safeTexte,
+            content: safeTexte,
           },
         ]);
         msgErr = res4.error;
@@ -5787,7 +5806,14 @@ export function addMessage(
           client_id: finalClientId,
           receiver_id: finalReceiverId,
         });
-        notifyChatError(`Erreur envoi message (${msgErr.message})`);
+        const fullErrInfo = [
+          msgErr.message,
+          msgErr.code ? `code=${msgErr.code}` : '',
+          msgErr.details ? `details=${msgErr.details}` : '',
+        ]
+          .filter(Boolean)
+          .join(' | ');
+        notifyChatError(`Erreur envoi message (${fullErrInfo})`);
       }
 
       const updateFields: Record<string, any> = {
@@ -7062,23 +7088,26 @@ export function initSupabaseRealtime(): void {
             const newMsg = payload.new;
             const convId = newMsg.conversation_id;
             if (convId) {
-              const resolvedSender: 'client' | 'pharma' | 'admin' =
-                newMsg.sender ||
-                (newMsg.sender_type === 'pharma'
-                  ? 'pharma'
-                  : newMsg.sender_type === 'admin'
-                  ? 'admin'
-                  : 'client');
+              const existingConv = memoryConversations.find((c) => c.id === convId);
+              const resolvedSender = normalizeMessageSender(
+                newMsg.sender,
+                newMsg.sender_type,
+                newMsg.sender_id,
+                [newMsg.pharmacy_id, existingConv?.pharmacy_id, existingConv?.pharmacy_user_id]
+              );
               const msgObj: Message = {
                 id: newMsg.id,
                 conversation_id: convId,
-                pharmacy_id: newMsg.pharmacy_id,
-                client_id: newMsg.client_id,
+                pharmacy_id: newMsg.pharmacy_id || existingConv?.pharmacy_id,
+                client_id: newMsg.client_id || existingConv?.client_id,
                 sender: resolvedSender,
-                sender_type: newMsg.sender_type || resolvedSender,
+                sender_type:
+                  newMsg.sender_type === 'pharmacy'
+                    ? 'pharma'
+                    : newMsg.sender_type || resolvedSender,
                 sender_id: newMsg.sender_id,
                 receiver_id: newMsg.receiver_id,
-                texte: String(newMsg.texte ?? ''),
+                texte: extractMessageBodyText(newMsg),
                 created_at: newMsg.created_at || new Date().toISOString(),
                 expires_at: newMsg.expires_at,
                 is_read: Boolean(newMsg.is_read),

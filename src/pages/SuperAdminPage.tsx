@@ -12,7 +12,6 @@ import {
 import {
   loadPharmacies,
   savePharmacies,
-  updatePharmacySuperAdmin,
   subscribeToStore,
   getSupabaseClient,
   fetchPharmacies,
@@ -48,7 +47,8 @@ import {
   uploadMediaToSupabase,
   setPharmacySubscriptionStatusSuperAdmin,
   isPharmacyChatSubscriptionActive,
-  mutatePharmacyViaAdminApi,
+  mutatePharmacyViaAdminApiDetailed,
+  formatSupabaseErrorDetails,
 } from '../services/store';
 import {
   fetchAuditLogs,
@@ -1030,39 +1030,72 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
   // 1. Action: BOUTON PLAN STAR MENSUEL (15.000F) : couleur jaune bg-yellow-500
   // Au clic : subscription_plan='premium', subscription_status='ACTIVE', subscription_start_at=NOW(), subscription_end_at=NOW() + 30 days
   const handleActivatePopulaireMensuel = async (p: Pharmacie) => {
-    const updated = await activateSubscriptionInDB(p.id, { planType: 'premium_15k' });
-    if (!updated) {
-      showToast(`⚠️ Erreur Supabase lors de l'activation PLAN STAR MENSUEL pour "${p.nom}".`);
-      return;
+    try {
+      const updated = await activateSubscriptionInDB(p.id, { planType: 'premium_15k' });
+      if (!updated) {
+        showToast(`⚠️ Erreur Supabase lors de l'activation PLAN STAR MENSUEL pour "${p.nom}".`);
+        return;
+      }
+      await fetchPharmacies();
+      setPharmacies(loadPharmacies());
+      showToast(`⭐ "${p.nom}" activée en PLAN STAR MENSUEL (15.000F) pour 30 jours en DB !`);
+    } catch (err: any) {
+      console.error('[SuperAdmin] Erreur activation PLAN STAR MENSUEL:', {
+        pharmacyId: p.id,
+        nom: p.nom,
+        error: err,
+      });
+      showToast(
+        `⚠️ Activation PLAN STAR MENSUEL impossible pour "${p.nom}" : ${err?.message || 'Erreur inconnue'}`
+      );
     }
-    await fetchPharmacies();
-    setPharmacies(loadPharmacies());
-    showToast(`⭐ "${p.nom}" activée en PLAN STAR MENSUEL (15.000F) pour 30 jours en DB !`);
   };
 
   // 2. Action: BOUTON PLAN STAR ANNUEL (140.000F) : couleur jaune dégradé bg-gradient-to-r from-yellow-400 to-yellow-600
   // Au clic : subscription_plan='premium', subscription_status='ACTIVE', subscription_start_at=NOW(), subscription_end_at=NOW() + 365 days
   const handleActivatePopulaireAnnuel = async (p: Pharmacie) => {
-    const updated = await activateSubscriptionInDB(p.id, { planType: 'premium_140k' });
-    if (!updated) {
-      showToast(`⚠️ Erreur Supabase lors de l'activation PLAN STAR ANNUEL pour "${p.nom}".`);
-      return;
+    try {
+      const updated = await activateSubscriptionInDB(p.id, { planType: 'premium_140k' });
+      if (!updated) {
+        showToast(`⚠️ Erreur Supabase lors de l'activation PLAN STAR ANNUEL pour "${p.nom}".`);
+        return;
+      }
+      await fetchPharmacies();
+      setPharmacies(loadPharmacies());
+      showToast(`👑 "${p.nom}" activée en PLAN STAR ANNUEL (140.000F) pour 1 an en DB !`);
+    } catch (err: any) {
+      console.error('[SuperAdmin] Erreur activation PLAN STAR ANNUEL:', {
+        pharmacyId: p.id,
+        nom: p.nom,
+        error: err,
+      });
+      showToast(
+        `⚠️ Activation PLAN STAR ANNUEL impossible pour "${p.nom}" : ${err?.message || 'Erreur inconnue'}`
+      );
     }
-    await fetchPharmacies();
-    setPharmacies(loadPharmacies());
-    showToast(`👑 "${p.nom}" activée en PLAN STAR ANNUEL (140.000F) pour 1 an en DB !`);
   };
 
   // 3. Action: Activer 1 an (90.000F) => subscription_plan='basic', subscription_status='ACTIVE', subscription_end_at = now + 365j
   const handleActivate1Year = async (p: Pharmacie) => {
-    const updated = await activateSubscriptionInDB(p.id, { planType: 'basic_90k' });
-    if (!updated) {
-      showToast(`⚠️ Erreur Supabase lors de l'activation PLAN ANNUEL 90.000F pour "${p.nom}".`);
-      return;
+    try {
+      const updated = await activateSubscriptionInDB(p.id, { planType: 'basic_90k' });
+      if (!updated) {
+        showToast(`⚠️ Erreur Supabase lors de l'activation PLAN ANNUEL 90.000F pour "${p.nom}".`);
+        return;
+      }
+      await fetchPharmacies();
+      setPharmacies(loadPharmacies());
+      showToast(`💼 "${p.nom}" activée pour 1 an STANDARD (90.000F) en DB !`);
+    } catch (err: any) {
+      console.error('[SuperAdmin] Erreur activation PLAN ANNUEL 90.000F:', {
+        pharmacyId: p.id,
+        nom: p.nom,
+        error: err,
+      });
+      showToast(
+        `⚠️ Activation PLAN ANNUEL 90.000F impossible pour "${p.nom}" : ${err?.message || 'Erreur inconnue'}`
+      );
     }
-    await fetchPharmacies();
-    setPharmacies(loadPharmacies());
-    showToast(`💼 "${p.nom}" activée pour 1 an STANDARD (90.000F) en DB !`);
   };
 
   // 4. Action: Activer enregistrement (25.000F) => GRIS AFFICHAGE_SIMPLE en bas de liste, is_registered=true, is_active=true, is_verified=true
@@ -1090,36 +1123,23 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       ...updates,
       badge: null,
       subscription_end_at: null,
+      subscription_end: null,
+      subscription_end_date: null,
     };
 
-    const rpcOk = await mutatePharmacyViaAdminApi(p.id, dbPatch, 'CHANGE_PLAN');
-
-    try {
-      const client = getSupabaseClient();
-      if (client) {
-        if (!rpcOk) {
-          await client.from('pharmacies').update(dbPatch).eq('id', p.id);
-        }
-        const abnResetRes = await client
-          .from('abonnements')
-          .update({ statut: 'remplace', expire_le: nowIso, updated_at: nowIso })
-          .eq('pharmacie_id', p.id)
-          .eq('statut', 'paye_valide');
-        if (abnResetRes.error) {
-          await client
-            .from('abonnements')
-            .update({ statut: 'remplace', expire_le: nowIso })
-            .eq('pharmacy_id', p.id)
-            .eq('statut', 'paye_valide');
-        }
-      }
-    } catch (err) {
-      console.warn('Supabase update warning:', err);
+    const apiRes = await mutatePharmacyViaAdminApiDetailed(p.id, dbPatch, 'CHANGE_PLAN');
+    if (!apiRes.ok) {
+      console.error('[SuperAdmin] Erreur activation enregistrement 25k:', {
+        pharmacyId: p.id,
+        nom: p.nom,
+        apiRes,
+      });
+      showToast(
+        `⚠️ Erreur Supabase (25.000F) pour "${p.nom}" : ${formatSupabaseErrorDetails(apiRes)}`
+      );
+      return;
     }
 
-    if (!rpcOk) {
-      updatePharmacySuperAdmin(p.id, updates);
-    }
     await Promise.all([fetchPharmacies(), refreshDemandes()]);
     setPharmacies(loadPharmacies());
     showToast(`✅ Enregistrement (25.000F) validé pour "${p.nom}" en mode AFFICHAGE SIMPLE (badge gris).`);
@@ -1132,17 +1152,17 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       updated_at: new Date().toISOString(),
     };
 
-    const rpcOk = await mutatePharmacyViaAdminApi(p.id, updates, 'UPDATE_PHARMACY');
-    if (!rpcOk) {
-      try {
-        const client = getSupabaseClient();
-        if (client) {
-          await client.from('pharmacies').update(updates).eq('id', p.id);
-        }
-      } catch (err) {
-        console.warn('Supabase update warning:', err);
-      }
-      updatePharmacySuperAdmin(p.id, updates);
+    const apiRes = await mutatePharmacyViaAdminApiDetailed(p.id, updates, 'UPDATE_PHARMACY');
+    if (!apiRes.ok) {
+      console.error('[SuperAdmin] Erreur désactivation pharmacie:', {
+        pharmacyId: p.id,
+        nom: p.nom,
+        apiRes,
+      });
+      showToast(
+        `⚠️ Impossible de désactiver "${p.nom}" : ${formatSupabaseErrorDetails(apiRes)}`
+      );
+      return;
     }
 
     await fetchPharmacies();
@@ -1157,17 +1177,17 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       updated_at: new Date().toISOString(),
     };
 
-    const rpcOk = await mutatePharmacyViaAdminApi(p.id, updates, 'UPDATE_PHARMACY');
-    if (!rpcOk) {
-      try {
-        const client = getSupabaseClient();
-        if (client) {
-          await client.from('pharmacies').update(updates).eq('id', p.id);
-        }
-      } catch (err) {
-        console.warn('Supabase update warning:', err);
-      }
-      updatePharmacySuperAdmin(p.id, updates);
+    const apiRes = await mutatePharmacyViaAdminApiDetailed(p.id, updates, 'UPDATE_PHARMACY');
+    if (!apiRes.ok) {
+      console.error('[SuperAdmin] Erreur réactivation pharmacie:', {
+        pharmacyId: p.id,
+        nom: p.nom,
+        apiRes,
+      });
+      showToast(
+        `⚠️ Impossible de réactiver "${p.nom}" : ${formatSupabaseErrorDetails(apiRes)}`
+      );
+      return;
     }
 
     await fetchPharmacies();
@@ -1191,27 +1211,17 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
       updated_at: new Date().toISOString(),
     };
 
-    const rpcOk = await mutatePharmacyViaAdminApi(p.id, updates, 'CHANGE_PLAN');
-    if (!rpcOk) {
-      try {
-        const client = getSupabaseClient();
-        if (client) {
-          const { error } = await client.from('pharmacies').update(updates).eq('id', p.id);
-          if (error) {
-            await client
-              .from('pharmacies')
-              .update({
-                is_active: true,
-                subscription_status: 'ACTIVE',
-                subscription_end_at: newEnd.toISOString(),
-              })
-              .eq('id', p.id);
-          }
-        }
-      } catch (err) {
-        console.warn('Supabase update warning:', err);
-      }
-      updatePharmacySuperAdmin(p.id, updates);
+    const apiRes = await mutatePharmacyViaAdminApiDetailed(p.id, updates, 'CHANGE_PLAN');
+    if (!apiRes.ok) {
+      console.error('[SuperAdmin] Erreur prolongation +30j:', {
+        pharmacyId: p.id,
+        nom: p.nom,
+        apiRes,
+      });
+      showToast(
+        `⚠️ Impossible de prolonger "${p.nom}" : ${formatSupabaseErrorDetails(apiRes)}`
+      );
+      return;
     }
 
     await fetchPharmacies();
@@ -1225,14 +1235,25 @@ export const SuperAdminPage: React.FC<SuperAdminPageProps> = ({
     const nextStatus: 'ACTIVE' | 'AFFICHAGE_SIMPLE' = currentlyActive
       ? 'AFFICHAGE_SIMPLE'
       : 'ACTIVE';
-    await setPharmacySubscriptionStatusSuperAdmin(p.id, nextStatus);
-    await fetchPharmacies();
-    setPharmacies(loadPharmacies());
-    showToast(
-      nextStatus === 'ACTIVE'
-        ? `✅ "${p.nom}" passée en ACTIVE (chat & photos débloqués).`
-        : `🔒 "${p.nom}" repassée en AFFICHAGE SIMPLE (chat & photos verrouillés).`
-    );
+    try {
+      await setPharmacySubscriptionStatusSuperAdmin(p.id, nextStatus);
+      await fetchPharmacies();
+      setPharmacies(loadPharmacies());
+      showToast(
+        nextStatus === 'ACTIVE'
+          ? `✅ "${p.nom}" passée en ACTIVE (chat & photos débloqués).`
+          : `🔒 "${p.nom}" repassée en AFFICHAGE SIMPLE (chat & photos verrouillés).`
+      );
+    } catch (err: any) {
+      console.error('[SuperAdmin] Erreur bascule statut abonnement:', {
+        pharmacyId: p.id,
+        nextStatus,
+        error: err,
+      });
+      showToast(
+        `⚠️ Impossible de passer "${p.nom}" en ${nextStatus} : ${err?.message || 'Erreur inconnue'}`
+      );
+    }
   };
 
 

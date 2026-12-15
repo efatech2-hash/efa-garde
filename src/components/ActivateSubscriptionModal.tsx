@@ -49,7 +49,11 @@ export const ActivateSubscriptionModal: React.FC<ActivateSubscriptionModalProps>
         setErrorMsg("Impossible de mettre à jour l'officine.");
       }
     } catch (err: unknown) {
-      console.error(err);
+      console.error('[ActivateSubscriptionModal] Erreur activation abonnement:', {
+        pharmacyId: pharmacie.id,
+        selectedPlan,
+        err,
+      });
       setErrorMsg(err instanceof Error ? err.message : "Erreur lors de l'activation en base de données.");
     } finally {
       setLoading(false);

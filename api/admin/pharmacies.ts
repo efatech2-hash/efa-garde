@@ -144,7 +144,15 @@ function resolveSupabaseEnv(): { url: string; key: string; isServiceRole: boolea
 async function callSupabaseRest(
   path: string,
   options: { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: any; prefer?: string } = {}
-): Promise<{ ok: boolean; status?: number; data?: any; error?: string }> {
+): Promise<{
+  ok: boolean;
+  status?: number;
+  data?: any;
+  error?: string;
+  code?: string;
+  details?: string;
+  hint?: string;
+}> {
   const { url, key } = resolveSupabaseEnv();
   if (!url || !key) {
     return { ok: false, error: 'Configuration Supabase manquante.' };
@@ -175,6 +183,9 @@ async function callSupabaseRest(
         status: resp.status,
         data,
         error: data?.message || data?.error || `HTTP ${resp.status}`,
+        code: data?.code ? String(data.code) : undefined,
+        details: data?.details ? String(data.details) : undefined,
+        hint: data?.hint ? String(data.hint) : undefined,
       };
     }
     return { ok: true, status: resp.status, data };
@@ -186,7 +197,15 @@ async function callSupabaseRest(
 async function callSupabaseRpc(
   fnName: string,
   params: Record<string, any>
-): Promise<{ ok: boolean; status?: number; data?: any; error?: string }> {
+): Promise<{
+  ok: boolean;
+  status?: number;
+  data?: any;
+  error?: string;
+  code?: string;
+  details?: string;
+  hint?: string;
+}> {
   return callSupabaseRest(`rpc/${fnName}`, {
     method: 'POST',
     body: params,
@@ -523,6 +542,229 @@ export default async function handler(req: any, res: any) {
     return res.status(500).json({
       success: false,
       error: rpc.error || rpc.data?.error || 'Échec du rejet pharmacie.',
+      code: rpc.code,
+      details: rpc.details,
+      hint: rpc.hint,
+    });
+  }
+
+  // MODE 2B : ACTIVATION ATOMIQUE D'ABONNEMENT (Star Mensuel 15k, Star Annuel 140k, Standard 90k)
+  if (mode === 'activate_subscription') {
+    const pharmacyId = String(body?.pharmacyId || '').trim();
+    const rawPlanType = String(body?.planType || '').trim().toLowerCase();
+    const durationOverride = Number(body?.durationDays || 0);
+
+    if (!pharmacyId) {
+      return res.status(400).json({
+        success: false,
+        error: 'pharmacyId requis pour activer un abonnement.',
+      });
+    }
+
+    const validPlanTypes = new Set([
+      'premium_140k',
+      'populaire_annuel',
+      'star_annuel',
+      'premium_15k',
+      'populaire_mensuel',
+      'star_mensuel',
+      'basic_90k',
+      'annual',
+      'standard',
+    ]);
+    if (!validPlanTypes.has(rawPlanType)) {
+      return res.status(400).json({
+        success: false,
+        error: `Plan d'abonnement invalide : "${rawPlanType}".`,
+      });
+    }
+
+    // 1. RPC atomique SQL (met à jour pharmacies + abonnements + audit_logs)
+    const rpc = await callSupabaseRpc('admin_activate_subscription', {
+      p_pharmacy_id: pharmacyId,
+      p_plan_type: rawPlanType,
+      p_duration_days: Number.isFinite(durationOverride) && durationOverride > 0 ? durationOverride : null,
+      p_actor_email: actorEmail,
+      p_ip_address: clientIp,
+      p_server_proof: serverProof,
+    });
+
+    if (rpc.ok && rpc.data?.ok === true) {
+      return res.status(200).json({
+        success: true,
+        pharmacy: rpc.data?.pharmacy || null,
+      });
+    }
+
+    console.warn('[api/admin/pharmacies] admin_activate_subscription RPC échoué:', {
+      error: rpc.error || rpc.data?.error,
+      code: rpc.code,
+      details: rpc.details,
+      hint: rpc.hint,
+      isServiceRole,
+    });
+
+    // 2. Fallback REST service_role avec suppression auto des colonnes manquantes
+    if (isServiceRole) {
+      const isStarAnnuel = ['premium_140k', 'populaire_annuel', 'star_annuel'].includes(rawPlanType);
+      const isStarMensuel = ['premium_15k', 'populaire_mensuel', 'star_mensuel'].includes(rawPlanType);
+      const isPremium = isStarAnnuel || isStarMensuel;
+      const days =
+        Number.isFinite(durationOverride) && durationOverride > 0
+          ? durationOverride
+          : isStarMensuel
+          ? 30
+          : 365;
+      const now = new Date();
+      const nowIso = now.toISOString();
+      const endIso = new Date(now.getTime() + days * 86400000).toISOString();
+      const exactPlanVal = isStarAnnuel
+        ? 'populaire_annuel'
+        : isStarMensuel
+        ? 'populaire_mensuel'
+        : 'annual';
+      const abnPlanName = isStarAnnuel
+        ? 'star_annuel'
+        : isStarMensuel
+        ? 'star_mensuel'
+        : 'annuel_officine';
+      const exactPrix = isStarAnnuel ? 140000 : isStarMensuel ? 15000 : 90000;
+
+      const patchPayload: Record<string, any> = {
+        subscription_plan: isPremium ? 'premium' : 'basic',
+        subscription_status: 'ACTIVE',
+        subscription_start_at: nowIso,
+        subscription_end_at: endIso,
+        subscription_end: endIso,
+        subscription_end_date: endIso,
+        subscription_days_left: days,
+        plan: exactPlanVal,
+        prix: exactPrix,
+        position: isPremium ? 0 : 1,
+        badge: isPremium ? 'POPULAIRE' : null,
+        is_premium: isPremium,
+        etoile_doree: isPremium,
+        is_always_visible: isPremium,
+        is_active: true,
+        is_verified: true,
+        is_registered: true,
+        is_pending: false,
+        status: 'approved',
+        validated_at: nowIso,
+        updated_at: nowIso,
+      };
+
+      const requiredCols = new Set([
+        'subscription_status',
+        'plan',
+        'is_active',
+        'is_premium',
+        'etoile_doree',
+      ]);
+
+      let updatedPharma: any = null;
+      let lastPatchRes: any = null;
+      for (let i = 0; i < 16; i++) {
+        const updRes = await callSupabaseRest(
+          `pharmacies?id=eq.${encodeURIComponent(pharmacyId)}`,
+          {
+            method: 'PATCH',
+            body: patchPayload,
+            prefer: 'return=representation',
+          }
+        );
+        lastPatchRes = updRes;
+        if (updRes.ok) {
+          updatedPharma = Array.isArray(updRes.data) ? updRes.data[0] : updRes.data;
+          break;
+        }
+        const msg = String(updRes.error || '');
+        const colMatch =
+          msg.match(/Could not find the ['"]?([a-zA-Z0-9_]+)['"]? column/i) ||
+          msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]?/i);
+        const missingCol = colMatch?.[1];
+        if (missingCol && missingCol in patchPayload && !requiredCols.has(missingCol)) {
+          delete patchPayload[missingCol];
+          continue;
+        }
+        break;
+      }
+
+      if (updatedPharma) {
+        if ('mot_de_passe' in updatedPharma) {
+          delete updatedPharma.mot_de_passe;
+        }
+        // Synchroniser abonnements avec service_role
+        const abnSearch = await callSupabaseRest(
+          `abonnements?or=(pharmacie_id.eq.${encodeURIComponent(pharmacyId)},pharmacy_id.eq.${encodeURIComponent(pharmacyId)})&order=created_at.desc`
+        );
+        const abnRows = Array.isArray(abnSearch.data) ? abnSearch.data : [];
+        const abnBody: Record<string, any> = {
+          pharmacie_id: pharmacyId,
+          pharmacy_id: pharmacyId,
+          nom_pharmacie: updatedPharma.nom || 'Pharmacie',
+          plan: abnPlanName,
+          statut: 'paye_valide',
+          montant: exactPrix,
+          date_debut: nowIso,
+          expire_le: endIso,
+          validated_at: nowIso,
+          updated_at: nowIso,
+        };
+        if (abnRows[0]?.id) {
+          await callSupabaseRest(`abonnements?id=eq.${encodeURIComponent(abnRows[0].id)}`, {
+            method: 'PATCH',
+            body: abnBody,
+          });
+        } else {
+          await callSupabaseRest('abonnements', {
+            method: 'POST',
+            body: [{ id: crypto.randomUUID(), ...abnBody, created_at: nowIso }],
+          });
+        }
+
+        await callSupabaseRpc('log_audit_event', {
+          p_actor_id: 'super_admin',
+          p_actor_role: 'SUPER_ADMIN',
+          p_actor_email: actorEmail,
+          p_action: 'CHANGE_PLAN',
+          p_target_id: pharmacyId,
+          p_target_type: 'pharmacy',
+          p_new_value: patchPayload,
+          p_ip_address: clientIp,
+          p_server_proof: serverProof,
+        });
+
+        return res.status(200).json({
+          success: true,
+          pharmacy: updatedPharma,
+        });
+      }
+
+      const finalErr = lastPatchRes?.error || rpc.error || rpc.data?.error || 'Échec activation abonnement';
+      console.error('[api/admin/pharmacies] Échec REST activate_subscription:', {
+        pharmacyId,
+        rawPlanType,
+        patchRes: lastPatchRes,
+        rpc,
+      });
+      return res.status(lastPatchRes?.status === 404 ? 404 : 500).json({
+        success: false,
+        error: finalErr,
+        code: lastPatchRes?.code || rpc.code,
+        details: lastPatchRes?.details || rpc.details,
+        hint: lastPatchRes?.hint || rpc.hint,
+      });
+    }
+
+    return res.status(rpc.data?.error === 'Pharmacie introuvable en base de données' ? 404 : 500).json({
+      success: false,
+      error: rpc.error || rpc.data?.error || 'Échec activation abonnement Supabase.',
+      code: rpc.code,
+      details: rpc.details,
+      hint:
+        rpc.hint ||
+        'Vérifiez que la migration 20261215_fix_chat_coalesce_selfchat_and_plans.sql est exécutée dans Supabase.',
     });
   }
 
@@ -596,10 +838,10 @@ export default async function handler(req: any, res: any) {
     });
   }
 
-  // Fallback service_role si RPC échoue avant migration
+  // Fallback service_role avec suppression auto des colonnes manquantes
   if (isServiceRole) {
     const nowIso = new Date().toISOString();
-    const restPatch =
+    const restPatch: Record<string, any> =
       auditAction === 'VALIDATE_PHARMACY'
         ? {
             status: effectivePatch.status || 'approved',
@@ -612,40 +854,82 @@ export default async function handler(req: any, res: any) {
           }
         : { ...effectivePatch, updated_at: nowIso };
 
-    const upd = await callSupabaseRest(
-      `pharmacies?id=eq.${encodeURIComponent(pharmacyId)}`,
-      {
-        method: 'PATCH',
-        body: restPatch,
-        prefer: 'return=representation',
+    let lastUpdRes: any = null;
+    for (let i = 0; i < 12; i++) {
+      const upd = await callSupabaseRest(
+        `pharmacies?id=eq.${encodeURIComponent(pharmacyId)}`,
+        {
+          method: 'PATCH',
+          body: restPatch,
+          prefer: 'return=representation',
+        }
+      );
+      lastUpdRes = upd;
+      if (upd.ok) {
+        const updated = Array.isArray(upd.data) ? upd.data[0] : upd.data;
+        if (updated && 'mot_de_passe' in updated) {
+          delete updated.mot_de_passe;
+        }
+        if (
+          auditAction === 'CHANGE_PLAN' &&
+          String(restPatch.subscription_status || '').toUpperCase() === 'AFFICHAGE_SIMPLE'
+        ) {
+          await callSupabaseRest(
+            `abonnements?or=(pharmacie_id.eq.${encodeURIComponent(pharmacyId)},pharmacy_id.eq.${encodeURIComponent(pharmacyId)})&statut=eq.paye_valide`,
+            {
+              method: 'PATCH',
+              body: { statut: 'remplace', expire_le: nowIso, updated_at: nowIso },
+            }
+          );
+        }
+        await callSupabaseRpc('log_audit_event', {
+          p_actor_id: 'super_admin',
+          p_actor_role: 'SUPER_ADMIN',
+          p_actor_email: actorEmail,
+          p_action: auditAction,
+          p_target_id: pharmacyId,
+          p_target_type: 'pharmacy',
+          p_new_value: restPatch,
+          p_ip_address: clientIp,
+          p_server_proof: serverProof,
+        });
+        return res.status(200).json({
+          success: true,
+          pharmacy: updated || null,
+        });
       }
-    );
-
-    if (upd.ok) {
-      const updated = Array.isArray(upd.data) ? upd.data[0] : upd.data;
-      if (updated && 'mot_de_passe' in updated) {
-        delete updated.mot_de_passe;
+      const msg = String(upd.error || '');
+      const colMatch =
+        msg.match(/Could not find the ['"]?([a-zA-Z0-9_]+)['"]? column/i) ||
+        msg.match(/column ['"]?([a-zA-Z0-9_]+)['"]?/i);
+      const missingCol = colMatch?.[1];
+      if (missingCol && missingCol in restPatch) {
+        delete restPatch[missingCol];
+        continue;
       }
-      await callSupabaseRpc('log_audit_event', {
-        p_actor_id: 'super_admin',
-        p_actor_role: 'SUPER_ADMIN',
-        p_actor_email: actorEmail,
-        p_action: auditAction,
-        p_target_id: pharmacyId,
-        p_target_type: 'pharmacy',
-        p_new_value: restPatch,
-        p_ip_address: clientIp,
-        p_server_proof: serverProof,
-      });
-      return res.status(200).json({
-        success: true,
-        pharmacy: updated || null,
-      });
+      break;
     }
+
+    console.error('[api/admin/pharmacies] Échec REST mutate:', {
+      pharmacyId,
+      auditAction,
+      lastUpdRes,
+      rpc,
+    });
+    return res.status(lastUpdRes?.status === 404 ? 404 : 500).json({
+      success: false,
+      error: lastUpdRes?.error || rpc.error || rpc.data?.error || 'Échec de mise à jour sécurisée.',
+      code: lastUpdRes?.code || rpc.code,
+      details: lastUpdRes?.details || rpc.details,
+      hint: lastUpdRes?.hint || rpc.hint,
+    });
   }
 
   return res.status(rpc.data?.error === 'not_found' ? 404 : 500).json({
     success: false,
     error: rpc.error || rpc.data?.error || 'Échec de mise à jour sécurisée.',
+    code: rpc.code,
+    details: rpc.details,
+    hint: rpc.hint,
   });
 }
